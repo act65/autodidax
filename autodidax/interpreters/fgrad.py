@@ -48,43 +48,51 @@ class JVPTrace(Trace):
 jvp_rules = {}
 def add_jvp(primals, tangents):
     (x, y), (x_dot, y_dot) = primals, tangents
-    return [x + y], [x_dot + y_dot]
+    # Primal is np.add, tangent is also np.add of x_dot and y_dot
+    return [np.add(x, y)], [np.add(x_dot, y_dot)]
 jvp_rules[add_p] = add_jvp
 
 def mul_jvp(primals, tangents):
     (x, y), (x_dot, y_dot) = primals, tangents
-    return [x * y], [x_dot * y + x * y_dot]
+    # Primal is np.multiply
+    # Tangent is x_dot * y + x * y_dot (using np versions for safety with arrays)
+    return [np.multiply(x, y)], [np.add(np.multiply(x_dot, y), np.multiply(x, y_dot))]
 jvp_rules[mul_p] = mul_jvp
 
 def sin_jvp(primals, tangents):
     (x,), (x_dot,) = primals, tangents
-    return [sin(x)], [cos(x) * x_dot]
+    # Use np.sin for primal, and autodidax.cos for tangent computation's derivative part
+    return [np.sin(x)], [np.cos(x) * x_dot] # Assuming cos(x) here means np.cos for consistency
 jvp_rules[sin_p] = sin_jvp
 
 def cos_jvp(primals, tangents):
     (x,), (x_dot,) = primals, tangents
-    return [cos(x)], [-sin(x) * x_dot]
+    # Use np.cos for primal, and autodidax.sin for tangent computation's derivative part
+    return [np.cos(x)], [-np.sin(x) * x_dot] # Assuming sin(x) here means np.sin
 jvp_rules[cos_p] = cos_jvp
 
 def neg_jvp(primals, tangents):
     (x,), (x_dot,) = primals, tangents
-    return [neg(x)], [neg(x_dot)]
+    # Primal is np.negative, tangent is also np.negative of x_dot
+    return [np.negative(x)], [np.negative(x_dot)]
 jvp_rules[neg_p] = neg_jvp
 
 def reduce_sum_jvp(primals, tangents, *, axis):
     (x,), (x_dot,) = primals, tangents
-    return [reduce_sum(x, axis)], [reduce_sum(x_dot, axis)]
+    # Primal is np.sum, tangent is also np.sum of x_dot
+    return [np.sum(x, axis=axis)], [np.sum(x_dot, axis=axis)]
 jvp_rules[reduce_sum_p] = reduce_sum_jvp
 
 def greater_jvp(primals, tangents):
   (x, y), _ = primals, tangents
-  out_primal = greater(x, y)
-  # this doesnt seem right? should be where(x > y, ones, zeros)?
+  out_primal = np.greater(x, y)
+  # Gradient of comparison ops is zero
   return [out_primal], [zeros_like(out_primal)]
 jvp_rules[greater_p] = greater_jvp
 
 def less_jvp(primals, tangents):
     (x, y), _ = primals, tangents
-    out_primal = less(x, y)
+    out_primal = np.less(x, y)
+    # Gradient of comparison ops is zero
     return [out_primal], [zeros_like(out_primal)]
 jvp_rules[less_p] = less_jvp

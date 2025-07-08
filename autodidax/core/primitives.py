@@ -33,10 +33,18 @@ def greater(x, y): return bind1(greater_p, x, y)
 def less(x, y): return bind1(less_p, x, y)
 def transpose(x, perm): return bind1(transpose_p, x, perm=perm)
 def broadcast(x, shape, axes): return bind1(broadcast_p, x, shape=shape, axes=axes)
+from autodidax.core.array import get_aval
+
 def reduce_sum(x, axis=None):
+    # If x is a tracer, we should get its aval to determine ndim.
+    # However, the actual np.sum will be applied to the primal data in the JVP rule.
+    # This definition is mostly for setting up the bind call.
+    # The JVP rule `reduce_sum_jvp` handles the actual computation on primals.
+    # For `np.ndim`, it's safer to use aval if x could be a tracer.
+    aval = get_aval(x) # get_aval handles tracers and concrete values
     if axis is None:
-        axis = tuple(range(np.ndim(x)))
-    if type(axis) is int:
+        axis = tuple(range(aval.ndim))
+    if isinstance(axis, int):
         axis = (axis,)
     return bind1(reduce_sum_p, x, axis=axis)
 
