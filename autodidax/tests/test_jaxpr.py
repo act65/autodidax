@@ -115,9 +115,9 @@ class TestJaxPR(unittest.TestCase):
 def examine_jaxpr(jaxpr):
     # jaxpr = closed_jaxpr.jaxpr
     # print("invars:", jaxpr.invars)
-    # print("outvars:", jaxpr.outvars)
-    # print("constvars:", jaxpr.constvars)
+    # print("outvars:", jaxpr.outvars) # Jaxpr itself doesn't have outvars directly like this
+    # print("constvars:", jaxpr.constvars) # Jaxpr itself doesn't have constvars directly
     for eqn in jaxpr.eqns:
-        print("equation:", eqn.invars, eqn.primitive, eqn.outvars, eqn.params)
+        print("equation:", eqn.inputs, eqn.primitive, eqn.out_binders, eqn.params) # Changed invars to inputs, outvars to out_binders
     print()
     print("jaxpr:", jaxpr)

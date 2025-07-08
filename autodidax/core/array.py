@@ -14,7 +14,7 @@ class ShapedArray:
 
     def __init__(self, shape, dtype):
         self.shape = shape
-        self.dtype = dtype
+        self.dtype = np.dtype(dtype) # Ensure dtype is an np.dtype instance
 
     @property
     def ndim(self):
@@ -65,7 +65,7 @@ class ConcreteArray(ShapedArray):
     def __init__(self, val):
         self.val = val
         self.shape = val.shape
-        self.dtype = val.dtype
+        self.dtype = np.dtype(val.dtype) # Ensure dtype is an np.dtype instance
 
     @staticmethod
     def _bool(tracer):

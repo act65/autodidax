@@ -118,11 +118,34 @@ def _inline_literals(jaxpr: Jaxpr, consts: List[Any]) -> Tuple[Jaxpr, List[Any]]
     typecheck_jaxpr(new_jaxpr)
     return new_jaxpr, new_consts
 
-def binop_abstract_eval(x: ShapedArray, y: ShapedArray) -> List[ShapedArray]:
+def binop_abstract_eval(x: ShapedArray, y: ShapedArray, **kwargs) -> List[ShapedArray]: # Added **kwargs
     if not isinstance(x, ShapedArray) or not isinstance(y, ShapedArray):
-        raise TypeError
-    if raise_to_shaped(x) != raise_to_shaped(y): raise TypeError
-    return [ShapedArray(x.shape, x.dtype)]
+        # This check should ideally be done by a dispatch system or earlier validation
+        raise TypeError("Inputs to binop_abstract_eval must be ShapedArray instances.")
+
+    # Determine output dtype using NumPy's promotion rules
+    # Ensure dtypes are actual np.dtype objects for promote_types
+    # This should be guaranteed by the fix for dtype.name
+    out_dtype = np.promote_types(x.dtype, y.dtype)
+
+    # Determine output shape using NumPy's broadcasting rules
+    try:
+        # Using np.broadcast to determine output shape
+        if not x.shape and not y.shape: # both scalar
+             out_shape = ()
+        elif not x.shape: # x is scalar, result is y's shape
+            out_shape = y.shape
+        elif not y.shape: # y is scalar, result is x's shape
+            out_shape = x.shape
+        else: # both have shapes, try to broadcast
+            # np.broadcast requires arguments. Create dummy arrays for shape determination.
+            out_shape = np.broadcast(np.empty(x.shape, dtype=x.dtype), \
+                                     np.empty(y.shape, dtype=y.dtype)).shape
+
+    except ValueError:
+        raise TypeError(f"Shapes {x.shape} and {y.shape} are not broadcast compatible for binary operation.")
+
+    return [ShapedArray(out_shape, out_dtype)]
 
 abstract_eval_rules[add_p] = binop_abstract_eval
 abstract_eval_rules[mul_p] = binop_abstract_eval

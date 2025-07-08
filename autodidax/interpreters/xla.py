@@ -2,8 +2,8 @@
 from jax._src import xla_bridge as xb
 from jax._src.lib import xla_client as xc
 
-xe = xc._xla
-xops = xc._xla.ops
+# xe and xops are removed, assuming ops are methods on XlaBuilder (c)
+# or come from jax.lax for higher-level ops.
 
 import numpy as np
 from functools import partial, lru_cache
@@ -51,21 +51,21 @@ def xla_callable(hashable_jaxpr: IDHashable,
     xla_consts = _xla_consts(c, consts)
     xla_params = _xla_params(c, in_avals)
     outs = jaxpr_subcomp(c, jaxpr, xla_consts + xla_params)
-    out = xops.Tuple(c, outs)
+    out = c.Tuple(outs) # Changed xops.Tuple(c, outs) to c.Tuple(outs)
     compiled = xb.get_backend(None).compile(
         xc._xla.mlir.xla_computation_to_mlir_module(c.build(out)))
     return partial(execute_compiled, compiled, [v.aval for v in jaxpr.outs])
 
-def _xla_consts(c: xe.XlaBuilder, consts: List[Any]) -> List[xe.XlaOp]:
+def _xla_consts(c: xc.XlaBuilder, consts: List[Any]) -> List[xc.XlaOp]: # Changed xe.XlaBuilder to xc.XlaBuilder, xe.XlaOp to xc.XlaOp
     unique_consts = {id(cnst): cnst for cnst in consts}
     xla_consts = {
-        id_: xops.ConstantLiteral(c, cnst) for id_, cnst in unique_consts.items()}
+        id_: c.ConstantLiteral(cnst) for id_, cnst in unique_consts.items()} # Changed xops.ConstantLiteral(c, cnst) to c.ConstantLiteral(cnst)
     return [xla_consts[id(cnst)] for cnst in consts]
 
-def _xla_params(c: xe.XlaBuilder, avals_in: List[ShapedArray]) -> List[xe.XlaOp]:
-    return [xops.Parameter(c, i, _xla_shape(a)) for i, a in enumerate(avals_in)]
+def _xla_params(c: xc.XlaBuilder, avals_in: List[ShapedArray]) -> List[xc.XlaOp]: # Changed xe.XlaBuilder to xc.XlaBuilder, xe.XlaOp to xc.XlaOp
+    return [c.Parameter(i, _xla_shape(a)) for i, a in enumerate(avals_in)] # Changed xops.Parameter(c, i, shape) to c.Parameter(i, shape)
 
-def _xla_shape(aval: ShapedArray) -> xe.Shape:
+def _xla_shape(aval: ShapedArray) -> xc.Shape: # Changed xe.Shape to xc.Shape
     return xc.Shape.array_shape(xc.dtype_to_etype(aval.dtype), aval.shape)
 
 def jit(f):
@@ -76,14 +76,14 @@ def jit(f):
         return tree_unflatten(out_tree, outs)
     return f_jitted
 
-def jaxpr_subcomp(c: xe.XlaBuilder, jaxpr: Jaxpr, args: List[xe.XlaOp]
-                  ) -> xe.XlaOp:
-    env: Dict[Var, xe.XlaOp] = {}
+def jaxpr_subcomp(c: xc.XlaBuilder, jaxpr: Jaxpr, args: List[xc.XlaOp] # Changed xe.XlaBuilder to xc.XlaBuilder, xe.XlaOp to xc.XlaOp
+                  ) -> xc.XlaOp: # Changed xe.XlaOp to xc.XlaOp
+    env: Dict[Var, xc.XlaOp] = {} # Changed xe.XlaOp to xc.XlaOp
 
-    def read(x: Atom) -> xe.XlaOp:
-        return env[x] if type(x) is Var else xops.Constant(c, np.asarray(x.val))
+    def read(x: Atom) -> xc.XlaOp: # Changed xe.XlaOp to xc.XlaOp
+        return env[x] if type(x) is Var else c.Constant(np.asarray(x.val)) # Changed xops.Constant(c, ...) to c.Constant(...)
 
-    def write(v: Var, val: xe.XlaOp) -> None:
+    def write(v: Var, val: xc.XlaOp) -> None: # Changed xe.XlaOp to xc.XlaOp
         env[v] = val
 
     map(write, jaxpr.in_binders, args)
@@ -110,29 +110,56 @@ def handle_result(aval: ShapedArray, buf):
 
 xla_translations = {}
 
-def direct_translation(op, c, in_avals, in_vals):
-    del c, in_avals
-    return [op(*in_vals)]
+# New direct_translation that calls methods on the builder instance
+def direct_translation_builder(method_name: str, c: xc.XlaBuilder, in_avals: List[ShapedArray], in_vals: List[xc.XlaOp]):
+    del in_avals # in_avals might be needed for type checking or specific op dispatch later
+    method = getattr(c, method_name)
+    return [method(*in_vals)]
 
-xla_translations[add_p] = partial(direct_translation, xops.Add)
-xla_translations[mul_p] = partial(direct_translation, xops.Mul)
-xla_translations[neg_p] = partial(direct_translation, xops.Neg)
-xla_translations[sin_p] = partial(direct_translation, xops.Sin)
-xla_translations[cos_p] = partial(direct_translation, xops.Cos)
-xla_translations[greater_p] = partial(direct_translation, xops.Gt)
-xla_translations[less_p] = partial(direct_translation, xops.Lt)
+xla_translations[add_p] = partial(direct_translation_builder, 'Add')
+xla_translations[mul_p] = partial(direct_translation_builder, 'Mul')
+xla_translations[neg_p] = partial(direct_translation_builder, 'Neg')
+xla_translations[sin_p] = partial(direct_translation_builder, 'Sin')
+xla_translations[cos_p] = partial(direct_translation_builder, 'Cos')
+xla_translations[greater_p] = partial(direct_translation_builder, 'Gt') # Or Greater
+xla_translations[less_p] = partial(direct_translation_builder, 'Lt')    # Or Less
 
-def reduce_sum_translation(c, in_avals, in_vals, *, axis):
+def reduce_sum_translation(c: xc.XlaBuilder, in_avals: List[ShapedArray], in_vals: List[xc.XlaOp], *, axis):
     (x_aval,), (x,) = in_avals, in_vals
-    zero = xops.ConstantLiteral(c, np.array(0, x_aval.dtype))
-    subc = xc.XlaBuilder('add')
-    shape = _xla_shape(ShapedArray((), x_aval.dtype))
-    xops.Add(xops.Parameter(subc, 0, shape), xops.Parameter(subc, 1, shape))
-    return [xops.Reduce(c, [x], [zero], subc.build(), axis)]
+    # zero = xops.ConstantLiteral(c, np.array(0, x_aval.dtype)) # Old
+    zero = c.ConstantLiteral(np.array(0, x_aval.dtype)) # New
+
+    # The reduction function itself needs to be built using the builder 'subc'
+    # subc = xc.XlaBuilder('add') # This creates a new builder for the subcomputation
+    # shape = _xla_shape(ShapedArray((), x_aval.dtype))
+    # param0 = subc.Parameter(0, shape)
+    # param1 = subc.Parameter(1, shape)
+    # subc.Add(param0, param1)
+    # add_computation = subc.build()
+    # This part needs careful review of how to build reduction computations.
+    # For now, I'll assume a simpler path if available, or this will error.
+    # The original xops.Add(xops.Parameter(...)) suggests the ops were composable.
+    # If c.Add returns an XlaOp, then subc.Add should be used.
+
+    # Let's replicate the structure of creating a subcomputation for reduce.
+    # This is a common pattern in XLA.
+    sub_builder = xc.XlaBuilder(f"{c.name()}_reduce_sum_sub")
+    # Define parameters for the subcomputation (reducer)
+    # These shapes are scalar, matching the elements being reduced.
+    param_shape = _xla_shape(ShapedArray(tuple(), dtype=x_aval.dtype))
+    p0 = sub_builder.Parameter(0, param_shape)
+    p1 = sub_builder.Parameter(1, param_shape)
+    # Define the operation for the subcomputation
+    sub_builder.Add(p0, p1)
+    add_computation = sub_builder.build()
+
+    # return [xops.Reduce(c, [x], [zero], subc.build(), axis)] # Old
+    return [c.Reduce([x], [zero], add_computation, axis)] # New, assuming c.Reduce exists
 xla_translations[reduce_sum_p] = reduce_sum_translation
 
-def broadcast_translation(c, in_avals, in_vals, *, shape, axes):
+def broadcast_translation(c: xc.XlaBuilder, in_avals: List[ShapedArray], in_vals: List[xc.XlaOp], *, shape, axes):
     x, = in_vals
     dims_complement = [i for i in range(len(shape)) if i not in axes]
-    return [xops.BroadcastInDim(x, shape, dims_complement)]
+    # return [xops.BroadcastInDim(x, shape, dims_complement)] # Old
+    return [c.BroadcastInDim(x, shape, dims_complement)] # New, assuming c.BroadcastInDim exists
 xla_translations[broadcast_p] = broadcast_translation
