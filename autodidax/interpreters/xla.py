@@ -1,6 +1,11 @@
 # from jax._src.lib import xla_client as xc
 from jax._src import xla_bridge as xb
 from jax._src.lib import xla_client as xc
+import sys # for exiting
+print("--- dir(jax._src.lib.xla_client) ---")
+print(dir(xc))
+print("--- end dir(jax._src.lib.xla_client) ---")
+# sys.exit(0) # Keep this commented for now, let collection fail if it still does.
 
 # xe and xops are removed, assuming ops are methods on XlaBuilder (c)
 # or come from jax.lax for higher-level ops.
