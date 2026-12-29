@@ -7,7 +7,7 @@ from autodidax.core import primitives as P
 from autodidax.core.primitives import exp, matmul, reduce_sum, sin
 from autodidax.interpreters.xla import jit, xla_call_p, xla_translations
 from autodidax.tools.jaxprog import make_jaxpr
-from autodidax.tools.jvp import grad
+from autodidax.tools.vjp import grad
 from autodidax.tools.vmap import vmap
 
 from autodidax.tests.cases import CASES

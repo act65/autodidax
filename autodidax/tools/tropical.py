@@ -1,3 +1,4 @@
+import autodidax.core.tracer as at
 from autodidax.core.tracer import new_dynamic, new_main
 from autodidax.core.utils import full_raise
 
@@ -14,7 +15,7 @@ def tropical(f):
         args_flat, in_tree = tree_flatten(args)
         f_flat, out_tree = flatten_fun(f, in_tree)
         # dynamic, so that operations on constants are tropical as well
-        with new_main(TropicalEvalTrace) as main, new_dynamic(main):
+        with new_main(TropicalEvalTrace, at.dynamic_trace) as main, new_dynamic(main):
             trace = TropicalEvalTrace(main)
             outs = f_flat(*(TropicalTracer(trace, x) for x in args_flat))
             outs = [full_raise(trace, out).val for out in outs]

@@ -47,18 +47,3 @@ def full_raise(trace: Trace, val: Any) -> Tracer:
         raise Exception(f"Can't lift level {val._trace.main.level} to {level}.")
     else:  # val._trace.level == level
         raise Exception(f"Different traces at same level: {val._trace}, {trace}.")
-
-
-def matmul_operands(x, y):
-    """
-    For interpreters with their own idea of + and *: x @ y is `sum_k a * b` over axis -2,
-    followed by dropping the axes in `squeeze` (which are there if x or y is a vector).
-    """
-    if x.ndim == 0 or y.ndim == 0:
-        raise ValueError("matmul does not accept scalars")
-    squeeze = (-2,) * (x.ndim == 1) + (-1,) * (y.ndim == 1)
-    if x.ndim == 1: x = x[None, :]
-    if y.ndim == 1: y = y[:, None]
-    if x.shape[-1] != y.shape[-2]:
-        raise ValueError(f"matmul of incompatible shapes {x.shape} and {y.shape}")
-    return x[..., :, :, None], y[..., None, :, :], squeeze

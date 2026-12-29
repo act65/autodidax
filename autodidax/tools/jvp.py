@@ -1,9 +1,10 @@
 import numpy as np
 
 from autodidax.core.array import get_aval
+from autodidax.core.primitives import transpose
 from autodidax.core.tracer import new_main
 from autodidax.core.utils import full_raise, unzip2
-from autodidax.utils.tree import tree_flatten, tree_unflatten, flatten_fun, leaf as scalar_tree
+from autodidax.utils.tree import tree_flatten, tree_unflatten, flatten_fun
 
 from autodidax.interpreters.fgrad import JVPTrace, JVPTracer, zeros_like
 from autodidax.tools.vmap import vmap
@@ -31,33 +32,30 @@ def jvp(f, primals, tangents):
     tangents_out = tree_unflatten(out_tree(), tangents_out_flat)
     return primals_out, tangents_out
 
-def grad(f):
-    """
-    Gradient of a scalar valued `f` with respect to its first argument (a pytree).
+def basis_like(x):
+    """basis[i, j, ...] is one-hot, with the shape of x and a 1 at [i, j, ...]"""
+    aval = get_aval(x)
+    dtype = aval.dtype if np.issubdtype(aval.dtype, np.floating) else np.float64
+    return np.eye(int(np.prod(aval.shape)), dtype=dtype).reshape(aval.shape + aval.shape)
 
-    Forward mode: a jvp for every element of the input, vmapped over basis vectors.
-    So the cost scales with the size of the input (reverse mode would not).
+def jacfwd(f):
     """
-    def grad_f(x, *args):
+    The Jacobian of an array valued `f`, with shape (*out, *in). A jvp per input element.
+    If the input is a pytree of arrays, then the output is a pytree of Jacobians.
+    """
+    def jac_f(x):
         leaves, tree = tree_flatten(x)
 
-        def directional(i, t):
-            tangents = [t if i == j else zeros_like(leaf) for j, leaf in enumerate(leaves)]
-            y, y_dot = jvp(lambda x: f(x, *args), (x,), (tree_unflatten(tree, tangents),))
-            if tree_flatten(y)[1] is not scalar_tree or np.shape(y) != ():
-                raise TypeError("grad requires a function with a scalar output")
-            return y_dot
+        def jac_leaf(i, leaf):
+            def push(t):
+                tangents = [t if i == j else zeros_like(l) for j, l in enumerate(leaves)]
+                return jvp(f, (x,), (tree_unflatten(tree, tangents),))[1]
+            for _ in get_aval(leaf).shape:
+                push = vmap(push)
+            # vmap puts the input axes first
+            jac, n_in = push(basis_like(leaf)), get_aval(leaf).ndim
+            ndim = get_aval(jac).ndim
+            return transpose(jac, (*range(n_in, ndim), *range(n_in)))
 
-        def grad_leaf(i, leaf):
-            aval = get_aval(leaf)
-            dtype = aval.dtype if np.issubdtype(aval.dtype, np.floating) else np.float64
-            # basis[j, k, ...] is the one-hot array with the shape of leaf and a 1 at [j, k, ...]
-            size = int(np.prod(aval.shape))
-            basis = np.eye(size, dtype=dtype).reshape(aval.shape + aval.shape)
-            g = lambda t: directional(i, t)
-            for _ in aval.shape:
-                g = vmap(g, 0)
-            return g(basis)
-
-        return tree_unflatten(tree, [grad_leaf(i, leaf) for i, leaf in enumerate(leaves)])
-    return grad_f
+        return tree_unflatten(tree, [jac_leaf(i, leaf) for i, leaf in enumerate(leaves)])
+    return jac_f

@@ -8,7 +8,8 @@ from autodidax.utils.prog import Var, JaxprEqn, Jaxpr, typecheck_jaxpr, Lit, abs
 from autodidax.core.utils import jax_types, unzip2
 from autodidax.core.primitives import (
     add_p, mul_p, neg_p, sin_p, cos_p, greater_p, less_p, reduce_sum_p, broadcast_p,
-    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p
+    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p,
+    min_p, reduce_min_p, where_p
 )
 
 def split_list(lst: List[Any], n: int) -> Tuple[List[Any], List[Any]]:
@@ -136,7 +137,7 @@ def binop_abstract_eval(ufunc, x: ShapedArray, y: ShapedArray) -> List[ShapedArr
     return [ShapedArray(broadcast_shapes(x.shape, y.shape), result_dtype(ufunc, x, y))]
 
 for p, ufunc in [(add_p, np.add), (mul_p, np.multiply), (div_p, np.divide),
-                 (pow_p, np.power), (greater_p, np.greater), (less_p, np.less)]:
+                 (pow_p, np.power), (min_p, np.minimum), (greater_p, np.greater), (less_p, np.less)]:
     abstract_eval_rules[p] = partial(binop_abstract_eval, ufunc)
 
 def vectorized_unop_abstract_eval(ufunc, x: ShapedArray) -> List[ShapedArray]:
@@ -162,6 +163,14 @@ def reduce_sum_abstract_eval(x: ShapedArray, *, axis: Tuple[int, ...]
     new_shape = tuple(d for i, d in enumerate(x.shape) if i not in axis)
     return [ShapedArray(new_shape, np.int64 if x.dtype == bool else x.dtype)]
 abstract_eval_rules[reduce_sum_p] = reduce_sum_abstract_eval
+
+abstract_eval_rules[reduce_min_p] = lambda x, *, axis: [
+    ShapedArray(tuple(d for i, d in enumerate(x.shape) if i not in axis), x.dtype)]
+
+def where_abstract_eval(cond: ShapedArray, x: ShapedArray, y: ShapedArray) -> List[ShapedArray]:
+    return [ShapedArray(broadcast_shapes(cond.shape, x.shape, y.shape),
+                        np.promote_types(x.dtype, y.dtype))]
+abstract_eval_rules[where_p] = where_abstract_eval
 
 def transpose_abstract_eval(x: ShapedArray, *, perm: Sequence[int]) -> List[ShapedArray]:
     if sorted(perm) != list(range(x.ndim)):

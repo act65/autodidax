@@ -12,10 +12,11 @@ import numpy as np
 
 from autodidax.core.array import get_aval
 from autodidax.core.tracer import Tracer, Trace
-from autodidax.core.utils import unzip2, matmul_operands
+from autodidax.core.utils import unzip2
 from autodidax.core.primitives import (
     add_p, mul_p, sin_p, cos_p, neg_p, div_p, pow_p, exp_p, log_p, matmul_p,
     reduce_sum_p, greater_p, less_p, transpose_p, broadcast_p,
+    min_p, reduce_min_p, where_p, matmul_operands
 )
 from autodidax.interpreters.eval import impl_rules
 
@@ -136,11 +137,9 @@ err_rules[reduce_sum_p] = lambda primals, bounds, *, axis: interval_sum(bounds[0
 
 def matmul_err(primals, bounds):
     (x_lb, x_ub), (y_lb, y_ub) = bounds
-    a_lb, b_lb, squeeze = matmul_operands(x_lb, y_lb)
+    a_lb, b_lb, axes = matmul_operands(x_lb, y_lb)
     a_ub, b_ub, _ = matmul_operands(x_ub, y_ub)
-    lb, ub = interval_mul((a_lb, a_ub), (b_lb, b_ub))
-    lb, ub = interval_sum((lb, ub), (lb.ndim - 2,))
-    return np.squeeze(lb, squeeze), np.squeeze(ub, squeeze)
+    return interval_sum(interval_mul((a_lb, a_ub), (b_lb, b_ub)), axes)
 err_rules[matmul_p] = matmul_err
 
 # (False, True) means that the comparison can't be trusted
@@ -155,3 +154,12 @@ def structural_err(primitive):
     return rule
 err_rules[transpose_p] = structural_err(transpose_p)
 err_rules[broadcast_p] = structural_err(broadcast_p)
+err_rules[reduce_min_p] = structural_err(reduce_min_p)
+err_rules[min_p] = lambda primals, bounds: tuple(map(np.minimum, *bounds))
+
+def where_err(primals, bounds):
+    (surely_true, maybe_true), (x_lb, x_ub), (y_lb, y_ub) = bounds
+    # the bounds of a boolean are (surely true, possibly true)
+    pick = lambda x, y, either: np.where(surely_true, x, np.where(maybe_true, either, y))
+    return pick(x_lb, y_lb, np.minimum(x_lb, y_lb)), pick(x_ub, y_ub, np.maximum(x_ub, y_ub))
+err_rules[where_p] = where_err

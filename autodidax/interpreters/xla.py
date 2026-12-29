@@ -14,12 +14,14 @@ import numpy as np
 from autodidax.core.array import raise_to_shaped, get_aval
 from autodidax.core.primitives import (
     reduce_sum_p, add_p, mul_p, neg_p, sin_p, cos_p, greater_p, less_p, broadcast_p,
-    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p, bind, Primitive)
+    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p,
+    min_p, reduce_min_p, where_p, bind, Primitive)
 from autodidax.interpreters.batch import vmap_rules
 from autodidax.interpreters.eval import impl_rules
 from autodidax.interpreters.fgrad import jvp_rules
+from autodidax.interpreters.jaxprs import split_list
+from autodidax.interpreters.linear import Linear, backward_pass, linearize_flat, transpose_rules
 from autodidax.tools.jaxprog import make_jaxpr
-from autodidax.tools.jvp import jvp
 from autodidax.tools.vmap import vmap
 from autodidax.utils.prog import Jaxpr, Var, abstract_eval_rules, jaxpr_as_fun, typecheck_jaxpr
 from autodidax.utils.tree import tree_flatten, tree_unflatten
@@ -83,6 +85,10 @@ xla_translations[sin_p] = partial(direct_translation, jnp.sin)
 xla_translations[cos_p] = partial(direct_translation, jnp.cos)
 xla_translations[exp_p] = partial(direct_translation, jnp.exp)
 xla_translations[log_p] = partial(direct_translation, jnp.log)
+xla_translations[min_p] = partial(direct_translation, jnp.minimum)
+xla_translations[reduce_min_p] = lambda out_avals, x, *, axis: [jnp.min(x, axis)]
+xla_translations[where_p] = lambda out_avals, cond, x, y: [
+    jnp.where(cond, x.astype(out_avals[0].dtype), y.astype(out_avals[0].dtype))]
 
 def compare_translation(op, out_avals, x, y):
     dtype = np.promote_types(x.dtype, y.dtype)
@@ -104,19 +110,47 @@ xla_translations[xla_call_p] = lambda out_avals, *in_vals, jaxpr: jaxpr_subcomp(
 abstract_eval_rules[xla_call_p] = lambda *in_types, jaxpr: typecheck_jaxpr(jaxpr).out_types
 
 @lru_cache()
-def jvp_jaxpr(jaxpr: Jaxpr):
-    def jvp_traceable(primals, tangents):
-        return jvp(jaxpr_as_fun(jaxpr), primals, tangents)
-    in_avals = tuple(v.aval for v in jaxpr.in_binders)
-    new_jaxpr, new_consts, _ = make_jaxpr(jvp_traceable, in_avals, in_avals)
-    return new_jaxpr, new_consts
+def linearize_jaxpr(jaxpr: Jaxpr):
+    """
+    Split the jvp in two programs, one for the primals and one for the tangents:
+        forward: primals -> (outs, residuals),  linear: (residuals, tangents) -> out tangents
+    Compiled as one, the primal outputs would seem to depend on the tangents, and
+    reverse mode has to evaluate the primals before it knows any (co)tangents.
+    """
+    linear = []
+    def forward(*primals):
+        outs, linear_jaxpr, residuals = linearize_flat(jaxpr_as_fun(jaxpr), primals)
+        linear.append(linear_jaxpr)
+        return outs + residuals
+    forward_jaxpr, consts, _ = make_jaxpr(forward, *(v.aval for v in jaxpr.in_binders))
+    return forward_jaxpr, consts, linear[0]
 
 def xla_call_jvp(primals, tangents, *, jaxpr):
-    new_jaxpr, new_consts = jvp_jaxpr(jaxpr)
-    outs = bind(xla_call_p, *new_consts, *primals, *tangents, jaxpr=new_jaxpr)
-    n = len(outs) // 2
-    return outs[:n], outs[n:]
+    forward_jaxpr, consts, linear_jaxpr = linearize_jaxpr(jaxpr)
+    outs = bind(xla_call_p, *consts, *primals, jaxpr=forward_jaxpr)
+    outs, residuals = split_list(outs, len(jaxpr.outs))
+    return outs, bind(xla_call_p, *residuals, *tangents, jaxpr=linear_jaxpr)
 jvp_rules[xla_call_p] = xla_call_jvp
+
+@lru_cache()
+def transpose_jaxpr(jaxpr: Jaxpr, is_linear):
+    in_avals = [v.aval for v in jaxpr.in_binders]
+    def transposed(known, cts):
+        known = iter(known)
+        args = [Linear(aval) if lin else next(known) for aval, lin in zip(in_avals, is_linear)]
+        return backward_pass(jaxpr, args, cts)
+    known_avals = [aval for aval, lin in zip(in_avals, is_linear) if not lin]
+    new_jaxpr, consts, _ = make_jaxpr(transposed, known_avals, [x.aval for x in jaxpr.outs])
+    return new_jaxpr, consts
+
+def xla_call_transpose(cts, inputs, *, jaxpr):
+    is_linear = tuple(isinstance(x, Linear) for x in inputs)
+    new_jaxpr, consts = transpose_jaxpr(jaxpr, is_linear)
+    cts = [np.zeros(x.aval.shape, x.aval.dtype) if ct is None else ct for x, ct in zip(jaxpr.outs, cts)]
+    known = [x for x in inputs if not isinstance(x, Linear)]
+    cts_in = iter(bind(xla_call_p, *consts, *known, *cts, jaxpr=new_jaxpr))
+    return [next(cts_in) if lin else None for lin in is_linear]
+transpose_rules[xla_call_p] = xla_call_transpose
 
 @lru_cache()
 def vmap_jaxpr(jaxpr: Jaxpr, axis_size: int, bdims_in):

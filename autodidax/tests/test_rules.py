@@ -13,6 +13,7 @@ from autodidax.interpreters.fgrad import jvp_rules
 from autodidax.interpreters.tropical import tropical_impl_rules
 from autodidax.tools.jaxprog import make_jaxpr, make_jaxpr_v1
 from autodidax.tools.jvp import jvp
+from autodidax.tools.vjp import vjp
 from autodidax.tools.vmap import vmap
 from autodidax.utils.prog import abstract_eval_rules, eval_jaxpr
 
@@ -67,6 +68,21 @@ def test_second_order_jvp(case):
     eps = 1e-4
     at = lambda s: case.np_f(*(x + s * eps * t for x, t in zip(primals, tangents)))
     np.testing.assert_allclose(d2f, (at(1) - 2 * at(0) + at(-1)) / eps**2, rtol=1e-5, atol=1e-6)
+
+def dot(xs, ys): return sum(np.sum(x * y) for x, y in zip(xs, ys))
+
+@smooth_cases
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_vjp_is_the_transpose_of_jvp(case, dtype):
+    """<ct, J t> = <J^T ct, t>. (And test_jvp has checked J.)"""
+    primals, tangents = tuple(case.args(0, dtype)), tuple(case.args(1, dtype))
+    y, y_dot = jvp(case.f, primals, tangents)
+    ct = np.random.default_rng(2).normal(size=np.shape(y)).astype(dtype)
+    y2, f_vjp = vjp(case.f, *primals)
+    np.testing.assert_array_equal(y, y2)
+    cts = f_vjp(ct)
+    for x, x_ct in zip(primals, cts): assert_same_type(x_ct, x)
+    np.testing.assert_allclose(dot([ct], [y_dot]), dot(cts, tangents), rtol=1e-12 if dtype == np.float64 else 1e-4)
 
 @pytest.mark.parametrize("case", [c for c in CASES if not c.differentiable], ids=lambda c: c.name)
 def test_jvp_of_comparison_is_zero(case):

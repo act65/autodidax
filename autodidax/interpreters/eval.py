@@ -3,7 +3,8 @@ from autodidax.core.tracer import Trace
 from autodidax.core.primitives import (
     add_p, mul_p, neg_p, sin_p, cos_p, reduce_sum_p, 
     greater_p, less_p, transpose_p, broadcast_p, pow_p,
-	div_p, matmul_p, exp_p, log_p
+	div_p, matmul_p, exp_p, log_p,
+	min_p, reduce_min_p, where_p
 )
 
 """
@@ -46,3 +47,6 @@ impl_rules[pow_p] = lambda x, y: [np.power(x, y)]
 impl_rules[matmul_p] = lambda x, y: [np.matmul(x, y)]
 impl_rules[exp_p] = lambda x: [np.exp(x)]
 impl_rules[log_p] = lambda x: [np.log(x)]
+impl_rules[min_p] = lambda x, y: [np.minimum(x, y)]
+impl_rules[reduce_min_p] = lambda x, *, axis: [np.min(x, axis)]
+impl_rules[where_p] = lambda cond, x, y: [np.where(cond, x, y)]

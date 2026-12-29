@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
 
-from autodidax.core.primitives import cos, exp, log, matmul, reduce_sum, sin
-from autodidax.tools.jvp import grad, jvp
+from autodidax.core.primitives import cos, exp, log, matmul, reduce_min, reduce_sum, sin, minimum
+from autodidax.tools.jaxprog import make_jaxpr
+from autodidax.tools.jvp import jacfwd, jvp
+from autodidax.tools.vjp import grad, hessian, jacrev, linearize, value_and_grad, vjp
 
 def test_jvp_tangent_is_linear():
     f = lambda x: sin(x) * x
@@ -67,10 +69,56 @@ def test_higher_order():
 def test_hessian():
     # f = x^T A x has hessian A + A^T
     A = np.array([[1., 2.], [5., 3.]])
-    f = lambda x: matmul(x, matmul(A, x))
+    f = lambda x: matmul(x, matmul(A, x)) * 0.5 + reduce_sum(x ** 3)
     x = np.array([0.3, 0.4])
-    rows = [grad(lambda x: matmul(grad(f)(x), e))(x) for e in np.eye(2)]
-    np.testing.assert_allclose(np.stack(rows), A + A.T)
+    expected = (A + A.T) / 2 + np.diag(6 * x)
+    np.testing.assert_allclose(hessian(f)(x), expected)
+    np.testing.assert_allclose(jacrev(grad(f))(x), expected)  # reverse over reverse
+    np.testing.assert_allclose(grad(lambda x: reduce_sum(jvp(f, (x,), (np.array([1., 0.]),))[1]))(x), expected[0])
+
+@pytest.mark.parametrize("jac", [jacfwd, jacrev])
+def test_jacobian(jac):
+    """The output, the input and their number of axes are all different."""
+    A, B = np.arange(6.).reshape(2, 3), np.arange(20.).reshape(4, 5)
+    X = np.ones((3, 4))
+    J = jac(lambda X: matmul(matmul(A, X), B))(X)
+    np.testing.assert_allclose(J, np.einsum('ij,kl->iljk', A, B))
+
+def test_vjp_multiple_inputs_and_outputs():
+    f = lambda x, d: {'a': x * d['y'], 'b': [sin(x)]}
+    out, f_vjp = vjp(f, 2., {'y': 3.})
+    assert out['a'] == 6.
+    x_ct, d_ct = f_vjp({'a': 10., 'b': [100.]})
+    assert np.isclose(x_ct, 10 * 3 + 100 * np.cos(2.))
+    assert np.isclose(d_ct['y'], 10 * 2)
+    with pytest.raises(TypeError):
+        f_vjp(1.)
+
+def test_linearize_evaluates_f_once():
+    calls = []
+    def f(x):
+        calls.append(1)
+        return sin(x) * x
+    y, df = linearize(f, 2.)
+    slope = np.cos(2.) * 2. + np.sin(2.)
+    assert np.isclose(y, np.sin(2.) * 2.)
+    assert np.isclose(df(1.), slope) and np.isclose(df(-3.), -3 * slope)
+    assert len(calls) == 1
+
+def test_reverse_mode_program_size_does_not_depend_on_input_size():
+    f = lambda x: reduce_sum(sin(x) * exp(x))
+    sizes = {len(make_jaxpr(grad(f), np.ones(n))[0].eqns) for n in (1, 10, 100)}
+    assert len(sizes) == 1
+
+def test_value_and_grad():
+    y, g = value_and_grad(lambda x: x * x)(3.)
+    assert (y, g) == (9., 6.)
+
+def test_ties_of_min_are_shared():
+    x = np.array([2., 1., 5., 1.])
+    np.testing.assert_allclose(grad(reduce_min)(x), [0., 0.5, 0., 0.5])
+    assert grad(lambda x: minimum(x, x))(3.) == 1.
+    assert grad(lambda x: minimum(x, 3.))(3.) == 0.5
 
 def test_perturbation_confusion():
     """
