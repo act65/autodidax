@@ -1,4 +1,5 @@
 import numpy as np
+from functools import partial
 from typing import Any, Dict, List, Tuple, Sequence
 
 from autodidax.core.tracer import Trace, Tracer
@@ -6,7 +7,8 @@ from autodidax.core.array import ShapedArray, get_aval, raise_to_shaped
 from autodidax.utils.prog import Var, JaxprEqn, Jaxpr, typecheck_jaxpr, Lit, abstract_eval_rules
 from autodidax.core.utils import jax_types, unzip2
 from autodidax.core.primitives import (
-    add_p, mul_p, neg_p, sin_p, cos_p, greater_p, less_p, reduce_sum_p, broadcast_p
+    add_p, mul_p, neg_p, sin_p, cos_p, greater_p, less_p, reduce_sum_p, broadcast_p,
+    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p
 )
 
 def split_list(lst: List[Any], n: int) -> Tuple[List[Any], List[Any]]:
@@ -118,61 +120,62 @@ def _inline_literals(jaxpr: Jaxpr, consts: List[Any]) -> Tuple[Jaxpr, List[Any]]
     typecheck_jaxpr(new_jaxpr)
     return new_jaxpr, new_consts
 
-def binop_abstract_eval(x: ShapedArray, y: ShapedArray, **kwargs) -> List[ShapedArray]: # Added **kwargs
-    if not isinstance(x, ShapedArray) or not isinstance(y, ShapedArray):
-        # This check should ideally be done by a dispatch system or earlier validation
-        raise TypeError("Inputs to binop_abstract_eval must be ShapedArray instances.")
+def result_dtype(ufunc, *avals: ShapedArray) -> np.dtype:
+    # ask numpy, e.g. sin of an int is a float, and int / int is a float
+    return ufunc(*(np.ones((), a.dtype) for a in avals)).dtype
 
-    # Determine output dtype using NumPy's promotion rules
-    # Ensure dtypes are actual np.dtype objects for promote_types
-    # This should be guaranteed by the fix for dtype.name
-    out_dtype = np.promote_types(x.dtype, y.dtype)
-
-    # Determine output shape using NumPy's broadcasting rules
+def broadcast_shapes(*shapes) -> Tuple[int, ...]:
     try:
-        # Using np.broadcast to determine output shape
-        if not x.shape and not y.shape: # both scalar
-             out_shape = ()
-        elif not x.shape: # x is scalar, result is y's shape
-            out_shape = y.shape
-        elif not y.shape: # y is scalar, result is x's shape
-            out_shape = x.shape
-        else: # both have shapes, try to broadcast
-            # np.broadcast requires arguments. Create dummy arrays for shape determination.
-            out_shape = np.broadcast(np.empty(x.shape, dtype=x.dtype), \
-                                     np.empty(y.shape, dtype=y.dtype)).shape
-
+        return np.broadcast_shapes(*shapes)
     except ValueError:
-        raise TypeError(f"Shapes {x.shape} and {y.shape} are not broadcast compatible for binary operation.")
+        raise TypeError(f"shapes {shapes} are not broadcast compatible") from None
 
-    return [ShapedArray(out_shape, out_dtype)]
-
-abstract_eval_rules[add_p] = binop_abstract_eval
-abstract_eval_rules[mul_p] = binop_abstract_eval
-
-def compare_abstract_eval(x: ShapedArray, y: ShapedArray) -> List[ShapedArray]:
+def binop_abstract_eval(ufunc, x: ShapedArray, y: ShapedArray) -> List[ShapedArray]:
     if not isinstance(x, ShapedArray) or not isinstance(y, ShapedArray):
         raise TypeError
-    if x.shape != y.shape: raise TypeError
-    return [ShapedArray(x.shape, np.dtype('bool'))]
-abstract_eval_rules[greater_p] = compare_abstract_eval
-abstract_eval_rules[less_p] = compare_abstract_eval
+    return [ShapedArray(broadcast_shapes(x.shape, y.shape), result_dtype(ufunc, x, y))]
 
-def vectorized_unop_abstract_eval(x: ShapedArray) -> List[ShapedArray]:
-    return [ShapedArray(x.shape, x.dtype)]
+for p, ufunc in [(add_p, np.add), (mul_p, np.multiply), (div_p, np.divide),
+                 (pow_p, np.power), (greater_p, np.greater), (less_p, np.less)]:
+    abstract_eval_rules[p] = partial(binop_abstract_eval, ufunc)
 
-abstract_eval_rules[sin_p] = vectorized_unop_abstract_eval
-abstract_eval_rules[cos_p] = vectorized_unop_abstract_eval
-abstract_eval_rules[neg_p] = vectorized_unop_abstract_eval
+def vectorized_unop_abstract_eval(ufunc, x: ShapedArray) -> List[ShapedArray]:
+    return [ShapedArray(x.shape, result_dtype(ufunc, x))]
+
+for p, ufunc in [(neg_p, np.negative), (sin_p, np.sin), (cos_p, np.cos),
+                 (exp_p, np.exp), (log_p, np.log)]:
+    abstract_eval_rules[p] = partial(vectorized_unop_abstract_eval, ufunc)
+
+def matmul_abstract_eval(x: ShapedArray, y: ShapedArray) -> List[ShapedArray]:
+    if not x.shape or not y.shape:
+        raise TypeError("matmul does not accept scalars")
+    if x.shape[-1] != y.shape[-2 if y.ndim > 1 else 0]:
+        raise TypeError(f"matmul of incompatible shapes {x.shape} and {y.shape}")
+    shape = (broadcast_shapes(x.shape[:-2], y.shape[:-2])
+             + x.shape[-2:-1]                       # empty if x is a vector
+             + (y.shape[-1:] if y.ndim > 1 else ()))
+    return [ShapedArray(shape, np.promote_types(x.dtype, y.dtype))]
+abstract_eval_rules[matmul_p] = matmul_abstract_eval
 
 def reduce_sum_abstract_eval(x: ShapedArray, *, axis: Tuple[int, ...]
                              ) -> List[ShapedArray]:
-    axis_ = set(axis)
-    new_shape = [d for i, d in enumerate(x.shape) if i not in axis_]
-    return [ShapedArray(tuple(new_shape), x.dtype)]
+    new_shape = tuple(d for i, d in enumerate(x.shape) if i not in axis)
+    return [ShapedArray(new_shape, np.int64 if x.dtype == bool else x.dtype)]
 abstract_eval_rules[reduce_sum_p] = reduce_sum_abstract_eval
+
+def transpose_abstract_eval(x: ShapedArray, *, perm: Sequence[int]) -> List[ShapedArray]:
+    if sorted(perm) != list(range(x.ndim)):
+        raise TypeError(f"{perm} is not a permutation of the axes of {x}")
+    return [ShapedArray(tuple(x.shape[i] for i in perm), x.dtype)]
+abstract_eval_rules[transpose_p] = transpose_abstract_eval
 
 def broadcast_abstract_eval(x: ShapedArray, *, shape: Sequence[int],
                             axes: Sequence[int]) -> List[ShapedArray]:
+    expanded = list(x.shape)
+    for ax in sorted(axes):
+        expanded.insert(ax, 1)
+    if (len(expanded) != len(shape)
+            or broadcast_shapes(tuple(expanded), tuple(shape)) != tuple(shape)):
+        raise TypeError(f"can't broadcast {x.shape} to {shape} with new axes {axes}")
     return [ShapedArray(tuple(shape), x.dtype)]
 abstract_eval_rules[broadcast_p] = broadcast_abstract_eval

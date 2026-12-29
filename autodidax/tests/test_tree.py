@@ -1,18 +1,8 @@
-import pytest
 import numpy as np
 from autodidax.tools.jvp import jvp
-from autodidax.core.primitives import sin, cos, mul, add, neg # Assuming these are autodidax primitives
-from autodidax.utils.tree import tree_flatten, tree_unflatten, PyTreeDef, Leaf, register_pytree_node, node_types
-from autodidax.core.tracer import trace_stack
+from autodidax.core.primitives import sin, mul, add, neg
+from autodidax.utils.tree import tree_flatten, tree_unflatten, register_pytree_node, node_types
 
-
-@pytest.fixture(autouse=True)
-def clean_trace_stack_fixture():
-    original_trace_stack = list(trace_stack)
-    trace_stack.clear()
-    yield
-    trace_stack.clear()
-    trace_stack.extend(original_trace_stack)
 
 def test_tree_flatten_unflatten_basic():
     pytree = {'a': (1, np.array([2., 3.])), 'b': [4, {'c': 5}]}
@@ -38,11 +28,6 @@ def test_tree_flatten_unflatten_basic():
     assert unflattened['b'][1]['c'] == 5
 
 def test_jvp_with_dict_input_scalar_output():
-    # def f(inputs):
-    #     x = inputs['x']
-    #     y = sin(x) * 2.
-    #     z = - y + x
-    #     return z
     def f(inputs_dict):
         x_val = inputs_dict['x']
         # Using autodidax primitives
@@ -72,10 +57,6 @@ def test_jvp_with_dict_input_scalar_output():
 
 
 def test_jvp_scalar_input_dict_list_output():
-    # def f(x):
-    #     y = sin(x) * 2.
-    #     z = -y + x
-    #     return {'hi': z, 'there': [x, y]}
     def f(x_val):
         y_val = mul(sin(x_val), 2.0)
         z_val = add(neg(y_val), x_val)

@@ -1,22 +1,19 @@
 import numpy as np
 from functools import partial
-from typing import Union
+from typing import Optional
 
 from autodidax.core.array import ShapedArray, get_aval
 from autodidax.core.primitives import (
     transpose, broadcast, reduce_sum, 
-    add, mul, neg, sin, cos, greater, less,
-    cos_p, sin_p, neg_p, mul_p, add_p, reduce_sum_p
+    add, mul, neg, sin, cos, greater, less, div, pow, matmul, exp, log,
+    cos_p, sin_p, neg_p, mul_p, add_p, reduce_sum_p, greater_p, less_p,
+    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p, broadcast_p
 )
-from autodidax.core.tracer import Tracer, Trace, new_main
-from autodidax.core.utils import full_raise, full_lower
-from autodidax.utils.tree import tree_flatten, flatten_fun, tree_unflatten, unzip2
+from autodidax.core.tracer import Tracer, Trace
+from autodidax.core.utils import full_lower, unzip2
 
-
-class NotMapped: pass
-not_mapped = NotMapped()
-
-BatchAxis = Union[NotMapped, int]
+not_mapped = None
+BatchAxis = Optional[int]
 
 class BatchTracer(Tracer):
     def __init__(self, trace, val, batch_dim: BatchAxis):
@@ -52,17 +49,55 @@ class BatchTrace(Trace):
 
 vmap_rules = {}
 
+def insert_dims(x, axes):
+    """Insert size 1 dimensions at positions `axes` of the output."""
+    shape = list(np.shape(x))
+    for ax in sorted(axes):
+        shape.insert(ax, 1)
+    return broadcast(x, shape, axes) if axes else x
+
+def batch_dims_first(axis_size, vals_in, dims_in):
+    """
+    Move batch dims to the front, and pad with size 1 dims so that the per-example
+    dims broadcast against each other and never against the batch dim.
+    e.g. per-example shapes (3,) and () are (N, 3) and (N, 1), not (N, 3) and (N,).
+    """
+    ndims = [np.ndim(x) - (d is not not_mapped) for x, d in zip(vals_in, dims_in)]
+    out = []
+    for x, d, ndim in zip(vals_in, dims_in, ndims):
+        if d is not not_mapped:
+            x = move_batch_axis(axis_size, d, 0, x)
+            x = insert_dims(x, tuple(range(1, 1 + max(ndims) - ndim)))
+        out.append(x)
+    return out
+
 def binop_batching_rule(op, axis_size, vals_in, dims_in):
-    (x, y), (x_bdim, y_bdim) = vals_in, dims_in
-    if x_bdim != y_bdim:
-        if x_bdim is not_mapped:
-            x = move_batch_axis(axis_size, x_bdim, y_bdim, x)
-            x_bdim = y_bdim
-        else:
-            y = move_batch_axis(axis_size, y_bdim, x_bdim, y)
-    return [op(x, y)], [x_bdim]
+    x, y = batch_dims_first(axis_size, vals_in, dims_in)
+    return [op(x, y)], [0]
 vmap_rules[add_p] = partial(binop_batching_rule, add)
 vmap_rules[mul_p] = partial(binop_batching_rule, mul)
+vmap_rules[div_p] = partial(binop_batching_rule, div)
+vmap_rules[pow_p] = partial(binop_batching_rule, pow)
+vmap_rules[greater_p] = partial(binop_batching_rule, greater)
+vmap_rules[less_p] = partial(binop_batching_rule, less)
+
+def matmul_batching_rule(axis_size, vals_in, dims_in):
+    (x, y), (x_bdim, y_bdim) = vals_in, dims_in
+    x_mapped, y_mapped = x_bdim is not not_mapped, y_bdim is not not_mapped
+    # np.matmul treats 1d arguments specially, and a batched vector is not 1d.
+    # So do vectors as matrices, and sum out the extra (size 1) dim afterwards.
+    if x_mapped: x = move_batch_axis(axis_size, x_bdim, 0, x)
+    if y_mapped: y = move_batch_axis(axis_size, y_bdim, 0, y)
+    x_is_vec = np.ndim(x) - x_mapped == 1
+    y_is_vec = np.ndim(y) - y_mapped == 1
+    if x_is_vec: x = insert_dims(x, (np.ndim(x) - 1,))
+    if y_is_vec: y = insert_dims(y, (np.ndim(y),))
+    bdims = [0 if m else not_mapped for m in (x_mapped, y_mapped)]
+    out = matmul(*batch_dims_first(axis_size, (x, y), bdims))
+    ndim = np.ndim(out)
+    axes = (ndim - 2,) * x_is_vec + (ndim - 1,) * y_is_vec
+    return [reduce_sum(out, axes) if axes else out], [0]
+vmap_rules[matmul_p] = matmul_batching_rule
 
 def vectorized_unop_batching_rule(op, axis_size, vals_in, dims_in):
     (x,), (x_bdim,) = vals_in, dims_in
@@ -70,6 +105,8 @@ def vectorized_unop_batching_rule(op, axis_size, vals_in, dims_in):
 vmap_rules[sin_p] = partial(vectorized_unop_batching_rule, sin)
 vmap_rules[cos_p] = partial(vectorized_unop_batching_rule, cos)
 vmap_rules[neg_p] = partial(vectorized_unop_batching_rule, neg)
+vmap_rules[exp_p] = partial(vectorized_unop_batching_rule, exp)
+vmap_rules[log_p] = partial(vectorized_unop_batching_rule, log)
 
 def reduce_sum_batching_rule(axis_size, vals_in, dims_in, *, axis):
     (x,), (x_bdim,) = vals_in, dims_in
@@ -81,6 +118,18 @@ def reduce_sum_batching_rule(axis_size, vals_in, dims_in, *, axis):
     out_bdim = x_bdim - sum(ax < x_bdim for ax in axis)
     return [reduce_sum(x, new_axis)], [out_bdim]
 vmap_rules[reduce_sum_p] = reduce_sum_batching_rule
+
+def transpose_batching_rule(axis_size, vals_in, dims_in, *, perm):
+    (x,), (x_bdim,) = vals_in, dims_in
+    x = move_batch_axis(axis_size, x_bdim, 0, x)
+    return [transpose(x, (0, *(p + 1 for p in perm)))], [0]
+vmap_rules[transpose_p] = transpose_batching_rule
+
+def broadcast_batching_rule(axis_size, vals_in, dims_in, *, shape, axes):
+    (x,), (x_bdim,) = vals_in, dims_in
+    x = move_batch_axis(axis_size, x_bdim, 0, x)
+    return [broadcast(x, (axis_size, *shape), tuple(ax + 1 for ax in axes))], [0]
+vmap_rules[broadcast_p] = broadcast_batching_rule
 
 def mapped_aval(batch_dim, aval):
     shape = list(aval.shape)

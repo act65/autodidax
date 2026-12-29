@@ -18,12 +18,34 @@ What else might we want to propagate / alter.
 - classifier on jaxprs? - is linear, is quadratic program, 
 - add support for quaterions?
 - pruning
-- 
+- units! type checking!
+- flop counter tracer
 
 What's something silly we could do with this tool?
 - 
 
 
+## Usage
+
+| | |
+|---|---|
+| `tools.jvp` | `jvp(f, primals, tangents)`, `grad(f)` |
+| `tools.vmap` | `vmap(f, in_axes)` |
+| `tools.jaxprog` | `make_jaxpr(f, *example_args)` |
+| `tools.error` | `err(f)`: bounds on the numerical error (interval arithmetic) |
+| `tools.variance` | `var(f)`: first order propagation of variance |
+| `tools.tropical` | `tropical(f)`: evaluate in the (min, +) semiring |
+| `tools.inverse` | `inverse(f)`: run a jaxpr backwards |
+| `interpreters.ito` | `ito_diff(f, (x,), (drift, diffusion))`: Ito's lemma |
+| `interpreters.xla` | `jit(f)`. Needs jax |
+
+Use the functions in `core.primitives`, not numpy, inside of `f`. The first three and `jit` compose with each other.
+
+To add a primitive: define it in `core/primitives.py`, add an example to `tests/cases.py`, and run the tests.
+They fail until every interpreter has a rule for it.
+
+    pip install -e .[test]
+    pytest
 
 questions;
 
@@ -35,17 +57,13 @@ questions;
 
 - support capture of control flow
 - try implementing [RANDOMIZED AUTOMATIC DIFFERENTIATION](https://arxiv.org/abs/2007.10412)
-- mess around w tropical algebra
 - implement some implicit differentiation fns
 - implement AD for some linalg ops
-- test higher order diff
 - https://github.com/dfm/extending-jax
 - Automatic Differentiation: Inverse Accumulation Mode https://arxiv.org/pdf/2411.18786
-- add support for;
-    - -, __sub__, __rsub__,
-    - /, __truediv__, __rtruediv__,
-    - **, __pow__, __rpow__, 
-    - @, __matmul__, __rmatmul__, 
+- reverse mode. (`grad` is forward mode: one jvp per input element, vmapped)
+- comparisons other than < and >. (`tracer == x` compares identity, so is silently False)
+- `interpreters/fsum.py` (integrals) does not run. What should it compute?
 - could be nice to explore alternatives to jaxpr?
 
 ## numerical error and uncertainty

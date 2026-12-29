@@ -1,5 +1,4 @@
 import numpy as np
-import operator as op
 from typing import Set, Any, Dict, List, NamedTuple, Union
 
 from autodidax.core.array import ShapedArray, get_aval, raise_to_shaped
@@ -33,7 +32,7 @@ class Jaxpr(NamedTuple):
     outs: List[Atom]
 
     def __hash__(self): return id(self)
-    __eq__ = op.is_
+    def __eq__(self, other): return self is other
 
 class JaxprType(NamedTuple):
     in_types:  List[ShapedArray]
@@ -57,11 +56,12 @@ def typecheck_jaxpr(jaxpr: Jaxpr) -> JaxprType:
     for eqn in jaxpr.eqns:
         in_types = [typecheck_atom(env, x) for x in eqn.inputs]
         out_types = abstract_eval_rules[eqn.primitive](*in_types, **eqn.params)
+        if len(out_types) != len(eqn.out_binders): raise TypeError
         for out_binder, out_type in zip(eqn.out_binders, out_types):
             if not out_type == out_binder.aval: raise TypeError
         for out_binder in eqn.out_binders:
             if out_binder in env: raise TypeError
-        env.add(out_binder)
+            env.add(out_binder)
 
     in_types = [v.aval for v in jaxpr.in_binders]
     out_types = [typecheck_atom(env, x) for x in jaxpr.outs]
@@ -80,7 +80,12 @@ def eval_jaxpr(jaxpr: Jaxpr, args: List[Any]) -> List[Any]:
     """
     An interpreter for JAX PRs. This function evaluates a JAX PR with a list of arguments.
     Based on a 'memory tape' model.
+
+    NOTE `args` must match `jaxpr.in_binders`. `make_jaxpr` puts captured constants
+    first, so for its output this is `eval_jaxpr(jaxpr, [*consts, *args])`.
     """
+    if len(args) != len(jaxpr.in_binders):
+        raise TypeError(f"expected {len(jaxpr.in_binders)} arguments, got {len(args)}")
     # BUG hotfix
     map_ = lambda *args: list(map(*args))
     env: Dict[Var, Any] = {}

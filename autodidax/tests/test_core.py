@@ -1,122 +1,115 @@
-import pytest
 import numpy as np
-from autodidax.core import array as ad_array
-from autodidax.core import primitives as ad_primitives
+import pytest
+
 from autodidax.core import tracer as ad_tracer
+from autodidax.core.array import ConcreteArray, ShapedArray, get_aval, raise_to_shaped
+from autodidax.core.primitives import add, mul, reduce_sum
+from autodidax.core.tracer import new_dynamic, new_main, trace_stack
+from autodidax.interpreters.fgrad import JVPTrace, JVPTracer
+from autodidax.tools.eval import evalf
+from autodidax.tools.jvp import jvp
+from autodidax.tools.vmap import vmap
 
 def test_shaped_array():
-    shape = (2, 3)
-    dtype = np.float32
-    arr = ad_array.ShapedArray(shape, dtype)
-    assert arr.shape == shape
-    assert arr.dtype == dtype
-    assert arr.ndim == 2
-    assert arr.str_short() == "float32[2,3]"
-
-def test_concrete_array():
-    val = np.array([[1, 2], [3, 4]], dtype=np.int32)
-    arr = ad_array.ConcreteArray(val)
-    assert arr.shape == val.shape
-    assert arr.dtype == val.dtype
-    np.testing.assert_array_equal(arr.val, val)
+    aval = ShapedArray((2, 3), np.float32)
+    assert aval.ndim == 2
+    assert aval.str_short() == "float32[2,3]"
+    assert aval == ShapedArray((2, 3), np.dtype('float32'))
+    assert hash(aval) == hash(ShapedArray((2, 3), np.dtype('float32')))
+    assert aval != ShapedArray((3, 2), np.float32)
+    assert aval != ShapedArray((2, 3), np.float64)
 
 def test_get_aval():
-    concrete_val = np.array([1, 2, 3])
-    aval_concrete = ad_array.get_aval(concrete_val)
-    assert isinstance(aval_concrete, ad_array.ConcreteArray)
-    np.testing.assert_array_equal(aval_concrete.val, concrete_val)
-
-    # Mock a Tracer
-    class MockTracer(ad_tracer.Tracer):
-        def __init__(self, aval):
-            self._aval = aval
-        @property
-        def aval(self):
-            return self._aval
-
-    shaped_aval = ad_array.ShapedArray((3,), np.float32)
-    mock_tracer = MockTracer(shaped_aval)
-    aval_tracer = ad_array.get_aval(mock_tracer)
-    assert aval_tracer == shaped_aval
-
+    aval = get_aval(np.array([1, 2, 3], np.int32))
+    assert isinstance(aval, ConcreteArray)
+    assert raise_to_shaped(aval) == ShapedArray((3,), np.int32)
     with pytest.raises(TypeError):
-        ad_array.get_aval("not a valid type")
+        get_aval("not a valid type")
 
-def test_raise_to_shaped():
-    concrete_val = np.array([1.0, 2.0, 3.0])
-    concrete_aval = ad_array.ConcreteArray(concrete_val)
-    shaped_aval = ad_array.raise_to_shaped(concrete_aval)
-    assert isinstance(shaped_aval, ad_array.ShapedArray)
-    assert shaped_aval.shape == concrete_aval.shape
-    assert shaped_aval.dtype == concrete_aval.dtype
+# --- operators. each one is checked with a non commutative use, on both sides
 
-# Basic primitive tests
-def test_add_primitive():
-    # This is a placeholder as primitives are deeply tied with tracers and evaluation
-    # A full test would require an evaluation context
-    assert ad_primitives.add_p.name == "add"
+X, C = np.array([2., 3.]), np.array([5., 7.])
+OPERATORS = {
+    "neg": lambda x, c: -x,
+    "add": lambda x, c: x + c, "radd": lambda x, c: c + x,
+    "sub": lambda x, c: x - c, "rsub": lambda x, c: c - x,
+    "mul": lambda x, c: x * c, "rmul": lambda x, c: c * x,
+    "div": lambda x, c: x / c, "rdiv": lambda x, c: c / x,
+    "pow": lambda x, c: x ** c, "rpow": lambda x, c: c ** x,
+    "gt": lambda x, c: x > c, "rgt": lambda x, c: c > x,
+    "lt": lambda x, c: x < c, "rlt": lambda x, c: c < x,
+}
 
-def test_mul_primitive():
-    assert ad_primitives.mul_p.name == "mul"
+@pytest.mark.parametrize("op", OPERATORS.values(), ids=OPERATORS.keys())
+@pytest.mark.parametrize("c", [C, 5., 5, np.float64(5.)], ids=["array", "float", "int", "np.float64"])
+def test_operators_on_tracers(op, c):
+    y, _ = jvp(lambda x: op(x, c), (X,), (np.ones(2),))
+    np.testing.assert_allclose(y, op(X, c))
 
-def test_neg_primitive():
-    assert ad_primitives.neg_p.name == "neg"
+def test_matmul_operator():
+    A = np.arange(4.).reshape(2, 2)
+    primals = lambda f: jvp(f, (X,), (np.ones(2),))[0]
+    np.testing.assert_allclose(primals(lambda x: x @ A), X @ A)
+    np.testing.assert_allclose(primals(lambda x: A @ x), A @ X)
 
-# Tracer context manager tests
-def test_new_main_context():
-    # Ensure trace_stack is clear before starting and after finishing
-    original_trace_stack = list(ad_tracer.trace_stack)
-    ad_tracer.trace_stack.clear()
-    try:
-        assert len(ad_tracer.trace_stack) == 0
-        class MyTrace(ad_tracer.Trace):
-            pass
+def test_numpy_functions_reject_tracers():
+    """np.sin(tracer) can't be traced. It should say so, not return nonsense."""
+    with pytest.raises(TypeError):
+        jvp(np.sin, (1.,), (1.,))
 
-        with ad_tracer.new_main(MyTrace) as main:
-            assert len(ad_tracer.trace_stack) == 1
-            assert ad_tracer.trace_stack[0] is main
-            assert main.level == 0
-            assert main.trace_type is MyTrace
-        # Check that the trace_stack is empty after the context
-        assert len(ad_tracer.trace_stack) == 0
+# --- dtypes: tracing should not change them
 
-    finally:
-        ad_tracer.trace_stack.clear()
-        ad_tracer.trace_stack.extend(original_trace_stack)
+@pytest.mark.parametrize("f", [lambda x: x * 2., lambda x: 2 + x, lambda x: x ** 2, lambda x: 1. / x])
+def test_python_scalars_do_not_promote(f):
+    x = np.ones(3, np.float32)
+    y, y_dot = jvp(f, (x,), (x,))
+    assert y.dtype == y_dot.dtype == np.float32
+    assert vmap(f)(x).dtype == np.float32
 
+def test_reduce_sum_dtype():
+    assert reduce_sum(np.ones(3, np.int32)).dtype == np.int32
+    assert reduce_sum(np.array([True, True, False])) == 2
 
-# Add a separate test for the nested case
-def test_nested_new_main_context():
-    original_trace_stack = list(ad_tracer.trace_stack)
-    ad_tracer.trace_stack.clear()
-    try:
-        class MyTrace(ad_tracer.Trace):
-            pass
-        with ad_tracer.new_main(MyTrace) as main1:
-            assert len(ad_tracer.trace_stack) == 1
-            assert main1.level == 0
-            with ad_tracer.new_main(MyTrace) as main2:
-                assert len(ad_tracer.trace_stack) == 2
-                assert main2.level == 1
-            assert len(ad_tracer.trace_stack) == 1 # Back to outer context
-        assert len(ad_tracer.trace_stack) == 0 # Empty after all contexts
-    finally:
-        ad_tracer.trace_stack.clear()
-        ad_tracer.trace_stack.extend(original_trace_stack)
+# --- the stack of interpreters
 
+def test_the_innermost_trace_processes_first():
+    with new_main(JVPTrace) as outer, new_main(JVPTrace) as inner:
+        x = JVPTracer(JVPTrace(outer), 2., 1.)
+        y = JVPTracer(JVPTrace(inner), 3., 1.)
+        out = mul(x, y)
+        assert out._trace.main is inner
+        # d(xy)/dy is x: itself a tracer, of the outer trace
+        assert out.tangent._trace.main is outer
 
-def test_new_dynamic_context():
-    original_dynamic_trace = ad_tracer.dynamic_trace
-    ad_tracer.dynamic_trace = None # Clear before test
-    try:
-        assert ad_tracer.dynamic_trace is None
-        class MyTrace(ad_tracer.Trace):
-            pass
+def test_stack_is_restored_after_an_error():
+    before = list(trace_stack)
+    def f(x): raise RuntimeError("oops")
+    with pytest.raises(RuntimeError):
+        jvp(f, (1.,), (1.,))
+    assert trace_stack == before
 
-        main_trace = ad_tracer.MainTrace(0, MyTrace, None)
+def test_new_dynamic_is_restored_after_an_error():
+    with new_main(JVPTrace) as main:
+        with pytest.raises(RuntimeError):
+            with new_dynamic(main):
+                assert ad_tracer.dynamic_trace is main
+                raise RuntimeError
+    assert ad_tracer.dynamic_trace is None
 
-        with ad_tracer.new_dynamic(main_trace):
-            assert ad_tracer.dynamic_trace is main_trace
-        assert ad_tracer.dynamic_trace is None
-    finally:
-        ad_tracer.dynamic_trace = original_dynamic_trace # Restore after test
+def test_using_a_leaked_tracer_is_an_error():
+    leaked = []
+    jvp(lambda x: leaked.append(x) or x, (1.,), (1.,))
+    with pytest.raises(Exception, match="level"):
+        jvp(lambda x: x + leaked[0], (1.,), (1.,))
+
+def test_evalf():
+    f = lambda x, y: add(mul(x, 2.), y)
+    assert evalf(f)(3., 4.) == 10.
+
+def test_bool_of_abstract_value():
+    """`if` works on concrete values, but not on a whole batch of them."""
+    f = lambda x: x * 2. if x > 0. else x * 3.
+    assert jvp(f, (1.,), (1.,)) == (2., 2.)
+    assert jvp(f, (-1.,), (1.,)) == (-3., 3.)
+    with pytest.raises(Exception, match="converted to bool"):
+        vmap(f)(np.array([1., -1.]))
