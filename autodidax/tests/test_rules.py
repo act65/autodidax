@@ -10,7 +10,7 @@ from autodidax.interpreters.batch import vmap_rules
 from autodidax.interpreters.bounds import err_rules
 from autodidax.interpreters.eval import impl_rules
 from autodidax.interpreters.fgrad import jvp_rules
-from autodidax.interpreters.tropical import tropical_impl_rules
+from autodidax.interpreters.semiring import semiring_rules
 from autodidax.tools.jaxprog import make_jaxpr, make_jaxpr_v1
 from autodidax.tools.jvp import jvp
 from autodidax.tools.vjp import vjp
@@ -33,8 +33,8 @@ def test_every_primitive_has_a_case():
     assert {p for c in CASES for p in c.prims} == PRIMITIVES
 
 @pytest.mark.parametrize("rules", [impl_rules, jvp_rules, vmap_rules, abstract_eval_rules,
-                                   err_rules, tropical_impl_rules],
-                         ids=["eval", "jvp", "vmap", "jaxpr", "bounds", "tropical"])
+                                   err_rules, semiring_rules],
+                         ids=["eval", "jvp", "vmap", "jaxpr", "bounds", "semiring"])
 def test_every_primitive_has_a_rule(rules):
     assert PRIMITIVES - set(rules) == set()
 

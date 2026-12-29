@@ -5,7 +5,7 @@ import pytest
 
 from autodidax.core.primitives import add_p, matmul, min_p, mul, reduce_sum, sin
 from autodidax.tools.jaxprog import make_jaxpr
-from autodidax.tools.tropical import tropical
+from autodidax.tools.semiring import tropical
 from autodidax.tools.vjp import grad
 from autodidax.tools.vmap import vmap
 from autodidax.utils.prog import eval_jaxpr
