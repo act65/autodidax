@@ -23,7 +23,7 @@ class Undecided(ArithmeticError):
 
 COMPARE_BITS = 4096      # to tell two numbers apart
 FRACTION_BITS = 2048     # fractions that are larger than this are not worth it
-MAX_EXPONENT = 1 << 20   # of 2. An answer beyond that has too many digits to write down
+MAX_EXPONENT = 1 << 18   # of 2. Larger numbers have too many digits to write down
 
 # --- Intervals (lo, hi) of integers, that stand for lo / 2^w and hi / 2^w. None is unknown.
 
@@ -195,7 +195,10 @@ class Real:
                 inputs = [rescale(y.interval, y.bits, w) for y in x.inputs]
                 interval = None if None in inputs else x.rule(w, *inputs)
                 # Too wide to be of any use, and it would only get larger.
-                if interval is not None and interval[1] - interval[0] > 1 << w + 64: interval = None
+                if interval is not None:
+                    if interval[1] - interval[0] > 1 << w + 64: interval = None
+                    elif max(map(abs, interval)).bit_length() > w + MAX_EXPONENT:
+                        raise OverflowError("this number has too many digits")
             x.bits, x.interval = w, interval
             todo.pop()
         return rescale(self.interval, self.bits, w)
@@ -283,8 +286,15 @@ class Real:
         return Real(Fraction(1)) if out is None else out
     def __rpow__(self, other): return Real.convert(other) ** self
 
+def to_digits(n):
+    """str(n), but python refuses that for more than 4300 digits"""
+    if n.bit_length() < 10000: return str(n)
+    k = n.bit_length() * 3 // 20  # about half of the digits
+    high, low = divmod(n, 10 ** k)
+    return to_digits(high) + to_digits(low).rjust(k, "0")
+
 def with_point(n, decimals):
-    digits = str(abs(n)).rjust(decimals + 1, "0")
+    digits = to_digits(abs(n)).rjust(decimals + 1, "0")
     return "-" * (n < 0) + digits[:len(digits) - decimals] + ("." + digits[len(digits) - decimals:] if decimals else "")
 
 on_fractions = {add: lambda x, y: x + y, mul: lambda x, y: x * y, neg: lambda x: -x, square: lambda x: x * x,

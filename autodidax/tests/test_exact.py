@@ -63,6 +63,27 @@ def test_cos_and_sin_are_consistent():
         assert exact(lambda x: sin(x) ** 2 + cos(x) ** 2)(x).decimals(80) == "1." + "0" * 80
         assert exact(lambda x: cos(2. * x) - 2. * cos(x) ** 2)(x).decimals(80) == "-1." + "0" * 80
 
+@pytest.mark.parametrize("f", [exp, log, sin, cos, lambda x: x ** 0.5, lambda x: 1. / x, lambda x: x * x * x],
+                         ids=["exp", "log", "sin", "cos", "sqrt", "inverse", "cube"])
+def test_every_interval_contains_the_number(f):
+    """also those of a few bits, where each unit counts"""
+    for x in [1e-3, 0.3, 1.7, 9.1, 24.6, 333.3]:
+        truth = Fraction(exact(f)(x).at(4000)[0], 1 << 4000)
+        for w in [*range(4, 80), 300, 1001]:
+            interval = exact(f)(x).at(w)
+            if interval is None: continue
+            assert interval[0] <= truth * (1 << w) <= interval[1]
+            assert interval[1] - interval[0] <= 8 + abs(4 * truth) * max(1 / x, x, 3) ** 2
+
+def test_small_and_large_numbers():
+    assert float(exact(log)(1e-300)) == pytest.approx(np.log(1e-300), rel=1e-15)
+    assert exact(lambda x: x ** 0.5)(1e-60).decimals(35) == "0." + "0" * 29 + "100000"
+    assert len(exact(lambda x: exp(x))(20000.).decimals(3000)) == 8686 + 1 + 3000  # more than str() wants
+    def f(x):
+        for _ in range(100): x = x * x + 1.
+        return x
+    with pytest.raises(OverflowError): exact(f)(3.).decimals(5)
+
 def test_pi():
     assert PI.decimals(50) == "3.14159265358979323846264338327950288419716939937511"
     # fewer digits after more, and the other way around

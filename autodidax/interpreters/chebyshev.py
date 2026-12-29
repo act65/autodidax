@@ -110,15 +110,16 @@ for p in [add_p, neg_p, reduce_sum_p, transpose_p, broadcast_p]:
     chebyshev_rules[p] = linear_rule
 
 def sample(primitive, inputs, params, n):
-    return to_coeffs(for_every_point(primitive, [x if len(x) == 1 else to_values(x, n) for x in inputs], params))
+    """the values in n + 1 points"""
+    return for_every_point(primitive, [x if len(x) == 1 else to_values(x, n) for x in inputs], params)
 
 def polynomial_rule(degree):
     """if we know the degree of the output from those of the inputs"""
     def rule(primitive, inputs, params, domain):
         n = degree(*(len(x) - 1 for x in inputs))
         if n > MAX_DEGREE: raise Unresolved(f"{primitive.name} needs a polynomial of degree {n}")
-        out = sample(primitive, inputs, params, n)
-        return without_tail(out, EPS * scale(out))
+        values = sample(primitive, inputs, params, n)
+        return without_tail(to_coeffs(values), EPS * scale(values))
     return rule
 chebyshev_rules[mul_p] = chebyshev_rules[matmul_p] = polynomial_rule(lambda x, y: x + y)
 chebyshev_rules[where_p] = polynomial_rule(lambda cond, x, y: max(x, y))
@@ -131,9 +132,9 @@ def adaptive_rule(primitive, inputs, params, domain):
     while n < max(map(len, inputs)): n *= 2
     while n <= MAX_DEGREE:
         with np.errstate(all='ignore'):
-            out = sample(primitive, inputs, params, n)
-            if not np.all(np.isfinite(out)): break
-            size = scale(out)
+            values = sample(primitive, inputs, params, n)
+            if not np.all(np.isfinite(values)): break
+            out, size = to_coeffs(values), scale(values)
             tail = np.max(np.abs(out[-(n // 4):]), 0)
             if np.all(tail <= 1e-12 * size):
                 # A fast oscillation can look like a slow one in too few points. So look at some others.

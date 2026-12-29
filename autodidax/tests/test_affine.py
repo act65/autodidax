@@ -6,9 +6,7 @@ import pytest
 
 from autodidax.core import primitives as P
 from autodidax.core.primitives import cos, exp, greater, log, matmul, minimum, reduce_min, reduce_sum, sin, transpose, where
-from autodidax.core.tracer import new_main
 from autodidax.interpreters.affine import affine_rules
-from autodidax.interpreters.bounds import ErrTrace, ErrTracer, widen
 from autodidax.tools.affine import affine
 from autodidax.tools.error import err
 from autodidax.tools.vjp import grad
@@ -23,11 +21,7 @@ def test_every_primitive_has_a_rule():
     missing = {x for x in vars(P).values() if isinstance(x, P.Primitive)} - set(affine_rules)
     assert missing == {P.greater_p, P.less_p}
 
-def interval(f, radius, *args):
-    with new_main(ErrTrace) as main:
-        trace = ErrTrace(main)
-        out = f(*(ErrTracer(trace, a, widen(a - radius, a + radius)) for a in map(np.asarray, args)))
-        return out.bounds
+def interval(f, radius, *args): return err(f, radius)(*args)[1]
 
 def assert_sound_and_tighter(f, np_f, args, radius, sources=1000):
     out, (lb, ub) = affine(f, radius, sources)(*args)
@@ -135,6 +129,13 @@ def test_rounding_of_many_numbers():
         f = lambda x: reduce_sum(x) * 3. - reduce_sum(x * 3.) + matmul(x, x)
         _, (lb, ub) = affine(f, 0.)(x)
         assert Fraction(float(lb)) <= sum(v * v for v in exact) <= Fraction(float(ub))
+
+def test_rounding_that_cancels():
+    """The computed answer is 0, but the exact one is 1. With exact inputs, so nothing else covers for it"""
+    for f, args in [(lambda x, y: (x + y) - x, (1e16, 1.)), (reduce_sum, (np.array([1e16, 1., -1e16]),)),
+                    (lambda x, y: x * y - (x * y - 1.), (1e8 + 1., 1e8 + 1.))]:
+        _, (lb, ub) = affine(f, 0.)(*args)
+        assert lb <= 1. <= ub
 
 def test_comparisons():
     f = lambda x: greater(x * x + 1., x)  # x^2 + 1 - x >= 3/4

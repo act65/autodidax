@@ -79,6 +79,11 @@ def test_integrals(f, domain, expected):
     F = s.antiderivative()
     assert F(domain[0]) == pytest.approx(0, abs=1e-13) and F(domain[1]) == pytest.approx(expected, abs=1e-12)
 
+def test_finds_a_spike_between_the_points():
+    """It is exactly 0 in the first 17 points"""
+    s = chebyshev(lambda x: exp(-((x - 0.0975) * 285.) ** 2))
+    assert s.integral() == pytest.approx(np.pi ** 0.5 / 285, rel=1e-9)
+
 def test_derivative():
     xs = np.linspace(-2, 3)
     np.testing.assert_allclose(chebyshev(sin, (-2, 3)).derivative()(xs), np.cos(xs), atol=1e-12)

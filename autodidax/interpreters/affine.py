@@ -27,7 +27,7 @@ from autodidax.core.primitives import (
     bind1, div, matmul_operands, pow)
 from autodidax.core.tracer import Trace, Tracer, new_main
 from autodidax.interpreters.bounds import (
-    ErrTrace, ErrTracer, err_rules, interval_mul, rounding_bounds, widen)
+    ErrTrace, ErrTracer, err_rules, interval_mul, rounding_bounds, widen, within)
 from autodidax.interpreters.eval import impl_rules
 from autodidax.tools.jvp import jvp
 
@@ -61,8 +61,8 @@ class AffineTrace(Trace):
         """each of the elements is a source of error"""
         x = self.pure(val)
         if radius is not None:
-            lb, ub = widen(np.subtract(val, radius, dtype=float), np.add(val, radius, dtype=float))
-            x = AffineTracer(self, val, (lb, ub), from_bounds((lb, ub)))
+            bounds = within(val, radius)
+            x = AffineTracer(self, val, bounds, from_bounds(bounds))
         if x.form is not None: x.form = name_sources(x.form, self.main.global_data)
         return x
 

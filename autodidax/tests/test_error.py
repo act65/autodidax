@@ -117,6 +117,11 @@ def test_booleans_are_not_rounded():
     np.testing.assert_allclose(lb, [1., 100.])
     np.testing.assert_allclose(ub, [1., 100.])
 
+def test_radius():
+    _, bounds = err(lambda x: x * x, radius=0.5)(2.)
+    np.testing.assert_allclose(bounds, [2.25, 6.25])
+    assert err(lambda x: x, radius=0.)(0.1)[1] == (0.1, 0.1)
+
 def test_output_structure():
     out, bounds = err(lambda x, y: {'a': x + y, 'b': [x]})(1., 2.)
     assert out == {'a': 3., 'b': [1.]}

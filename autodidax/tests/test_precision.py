@@ -61,7 +61,8 @@ def test_results_have_the_format(case, format):
 def test_sums_stop_growing():
     """2048 + 1 = 2048 in float16"""
     assert low_precision(reduce_sum, FLOAT16)(np.ones(5000)) == 2048.
-    assert low_precision(lambda x: matmul(x, x), FLOAT16)(np.ones(5000)) == 2048.
+    out = low_precision(lambda x: matmul(x, x), FLOAT16)(np.ones(5000))
+    assert out == 2048. and type(out) is np.float64
     assert low_precision(reduce_sum, FLOAT8)(np.ones(5000)) == 8.
     assert low_precision(lambda x: reduce_sum(x, 0), FLOAT16)(np.arange(6).reshape(3, 2)).tolist() == [6, 9]
 
@@ -98,6 +99,11 @@ def test_blame_is_complete():
     (inputs, constants, mul) = blame(f, FLOAT16)(x)
     total = abs(low_precision(f, FLOAT16)(x) - f(x))
     assert mul.alone == total > 0 and mul.without == 0 and mul.shape == ()
+
+def test_blame_of_nan():
+    """inf / inf is not a small error"""
+    parts = blame(lambda x: (x * x) / (x * x), FLOAT16)(300.)
+    assert [b.without for b in parts if b.operation == "div"] == [np.inf]
 
 def test_blame_overflow():
     parts = blame(lambda x: reduce_sum(x * x) ** 0.5, FLOAT16)(np.full(4, 300.))

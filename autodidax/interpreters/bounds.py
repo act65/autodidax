@@ -32,6 +32,11 @@ def rounding_bounds(x):
     """Assume that x is a rounded version of the true value. But integers and booleans are exact."""
     return widen(x, x) if np.issubdtype(np.asarray(x).dtype, np.floating) else (x, x)
 
+def within(x, radius):
+    """bounds for a number that is at most `radius` away from x"""
+    x = np.asarray(x, float)
+    return widen(x - radius, x + radius) if radius else (x, x)
+
 class ErrTracer(Tracer):
     def __init__(self, trace, primal, bounds=None):
         self._trace = trace
