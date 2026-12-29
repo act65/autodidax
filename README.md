@@ -63,7 +63,6 @@ questions;
 - Automatic Differentiation: Inverse Accumulation Mode https://arxiv.org/pdf/2411.18786
 - reverse mode. (`grad` is forward mode: one jvp per input element, vmapped)
 - comparisons other than < and >. (`tracer == x` compares identity, so is silently False)
-- `interpreters/fsum.py` (integrals) does not run. What should it compute?
 - could be nice to explore alternatives to jaxpr?
 
 ## numerical error and uncertainty
