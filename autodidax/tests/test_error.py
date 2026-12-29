@@ -111,6 +111,12 @@ def test_comparison_says_if_it_can_be_trusted():
     _, bounds = run_with_bounds(greater, (4., 5.), (1., 3.))
     assert tuple(bounds) == (True, True)
 
+def test_booleans_are_not_rounded():
+    """False is not "somewhere between -6e-8 and 6e-8", because that counts as True"""
+    _, (lb, ub) = err(lambda x: where(np.array([True, False]), x, 100.))(1.)
+    np.testing.assert_allclose(lb, [1., 100.])
+    np.testing.assert_allclose(ub, [1., 100.])
+
 def test_output_structure():
     out, bounds = err(lambda x, y: {'a': x + y, 'b': [x]})(1., 2.)
     assert out == {'a': 3., 'b': [1.]}
