@@ -4,7 +4,8 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from autodidax.core.primitives import cos, exp, greater, log, matmul, reduce_sum, sin, transpose
+from autodidax.core.primitives import (
+    cos, exp, greater, log, matmul, minimum, reduce_min, reduce_sum, sin, transpose, where)
 from autodidax.core.tracer import new_main
 from autodidax.interpreters.bounds import ErrTrace, ErrTracer
 from autodidax.tools.error import err
@@ -84,6 +85,13 @@ def test_contains_every_point(name, f, x, y):
     (sin, [(4., 5.)], (-1., np.sin(4.))),
     (cos, [(-1., 0.5)], (np.cos(1.), 1.)),
     (cos, [(0., 100.)], (-1., 1.)),
+    (minimum, [(-1., 2.), (0., 1.)], (-1., 1.)),
+    (minimum, [(0., 1.), (-1., 2.)], (-1., 1.)),
+    (reduce_min, [(np.array([0., 1., 2.]), np.array([5., 4., 3.]))], (0., 3.)),
+    # the condition is certainly true, certainly false, or could be either
+    (lambda x, y: where(greater(x, 0.), x, y), [(1., 2.), (5., 6.)], (1., 2.)),
+    (lambda x, y: where(greater(x, 0.), x, y), [(-2., -1.), (5., 6.)], (5., 6.)),
+    (lambda x, y: where(greater(x, 0.), x, y), [(-1., 2.), (5., 6.)], (-1., 6.)),
 ])
 def test_bounds_are_tight(f, bounds, expected):
     """[-inf, inf] is always valid, so also check that they are the best possible."""

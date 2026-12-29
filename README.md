@@ -15,11 +15,8 @@ What else might we want to propagate / alter.
 - tensornetworks!
 - convert jaxpr to symbolic expression?
 - convert jaxpr into picture?
-- classifier on jaxprs? - is linear, is quadratic program, 
 - add support for quaterions?
 - pruning
-- units! type checking!
-- flop counter tracer
 
 What's something silly we could do with this tool?
 - 
@@ -29,9 +26,13 @@ What's something silly we could do with this tool?
 
 | | |
 |---|---|
-| `tools.jvp` | `jvp(f, primals, tangents)`, `grad(f)` |
+| `tools.vjp` | `grad(f)`, `vjp(f, *primals)`, `linearize`, `value_and_grad`, `jacrev`, `hessian`: reverse mode |
+| `tools.jvp` | `jvp(f, primals, tangents)`, `jacfwd(f)`: forward mode |
 | `tools.vmap` | `vmap(f, in_axes)` |
 | `tools.jaxprog` | `make_jaxpr(f, *example_args)` |
+| `tools.taylor` | `taylor(f, order)`, `derivatives(f, order)`, `jet(f, *series)`: truncated power series |
+| `tools.analysis` | `flops(f)`: count operations. `degree(f)`: is it linear, quadratic, ...? Without running it |
+| `tools.units` | `units(f)(3. * m, 2. * s)`: check units of measurement |
 | `tools.error` | `err(f)`: bounds on the numerical error (interval arithmetic) |
 | `tools.variance` | `var(f)`: first order propagation of variance |
 | `tools.tropical` | `tropical(f)`: evaluate in the (min, +) semiring |
@@ -39,7 +40,27 @@ What's something silly we could do with this tool?
 | `interpreters.ito` | `ito_diff(f, (x,), (drift, diffusion))`: Ito's lemma |
 | `interpreters.xla` | `jit(f)`. Needs jax |
 
-Use the functions in `core.primitives`, not numpy, inside of `f`. The first three and `jit` compose with each other.
+Use the functions in `core.primitives`, not numpy, inside of `f`. `grad`, `jvp`, `vmap`, `make_jaxpr` and `jit` compose with each other.
+(`jit` does not work inside of the others, except for `tools.analysis`.)
+
+A favourite: in tropical algebra a matrix power gives the lengths of shortest paths, and its gradient is the path.
+
+```python
+import numpy as np
+from autodidax.tools.tropical import tropical
+from autodidax.tools.vjp import grad
+
+inf = np.inf
+W = np.array([[0., 1., 5., inf],   # W[i, j] is the length of the edge from i to j
+              [inf, 0., 1., 7.],
+              [inf, inf, 0., 2.],
+              [inf, inf, inf, 0.]])
+start, end = np.array([0., inf, inf, inf]), np.array([inf, inf, inf, 0.])
+
+length = tropical(lambda W: start @ (W @ W @ W) @ end)
+length(W)        # 4.0
+grad(length)(W)  # 1 for the edges 0 -> 1 -> 2 -> 3, and 0 for the others
+```
 
 To add a primitive: define it in `core/primitives.py`, add an example to `tests/cases.py`, and run the tests.
 They fail until every interpreter has a rule for it.
@@ -61,7 +82,6 @@ questions;
 - implement AD for some linalg ops
 - https://github.com/dfm/extending-jax
 - Automatic Differentiation: Inverse Accumulation Mode https://arxiv.org/pdf/2411.18786
-- reverse mode. (`grad` is forward mode: one jvp per input element, vmapped)
 - comparisons other than < and >. (`tracer == x` compares identity, so is silently False)
 - could be nice to explore alternatives to jaxpr?
 

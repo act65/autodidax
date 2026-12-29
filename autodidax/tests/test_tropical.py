@@ -3,7 +3,7 @@ import itertools as it
 import numpy as np
 import pytest
 
-from autodidax.core.primitives import matmul, reduce_sum, sin
+from autodidax.core.primitives import add_p, matmul, min_p, mul, reduce_sum, sin
 from autodidax.tools.jaxprog import make_jaxpr
 from autodidax.tools.tropical import tropical
 from autodidax.tools.vjp import grad
@@ -83,6 +83,12 @@ def test_composes():
     np.testing.assert_allclose(vmap(grad(p))(x), [2., 1., 0.])
     jaxpr, consts, _ = make_jaxpr(p, 3.)
     assert eval_jaxpr(jaxpr, [*consts, 3.]) == [6.]
+
+def test_operations_on_constants_are_recorded_by_make_jaxpr():
+    """There are two dynamic traces here. The rules of the inner one need to use the outer one."""
+    c = np.float64(1.)
+    jaxpr, _, _ = make_jaxpr(tropical(lambda x: x + mul(c, c)), 3.)
+    assert [eqn.primitive for eqn in jaxpr.eqns] == [add_p, min_p]
 
 @pytest.mark.parametrize("shapes, out", [
     (((2, 3), (3, 4)), (2, 4)), (((3,), (3, 4)), (4,)), (((2, 3), (3,)), (2,)),
