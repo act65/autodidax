@@ -35,7 +35,9 @@ What's something silly we could do with this tool?
 | `tools.units` | `units(f)(3. * m, 2. * s)`: check units of measurement |
 | `tools.error` | `err(f)`: bounds on the numerical error (interval arithmetic) |
 | `tools.variance` | `var(f)`: first order propagation of variance |
-| `tools.tropical` | `tropical(f)`: evaluate in the (min, +) semiring |
+| `tools.semiring` | `semiring(f, R)`: evaluate with another + and ×. `tropical(f)` is `semiring(f, MIN_PLUS)` |
+| | `same_polynomial(f, g)(*args)`: do two programs compute the same polynomial? |
+| `tools.lowrank` | `lowrank(f, rank)`: replace every matrix by a low rank approximation, and bound the error |
 | `tools.inverse` | `inverse(f)`: run a jaxpr backwards |
 | `interpreters.ito` | `ito_diff(f, (x,), (drift, diffusion))`: Ito's lemma |
 | `interpreters.xla` | `jit(f)`. Needs jax |
@@ -47,7 +49,7 @@ A favourite: in tropical algebra a matrix power gives the lengths of shortest pa
 
 ```python
 import numpy as np
-from autodidax.tools.tropical import tropical
+from autodidax.tools.semiring import tropical
 from autodidax.tools.vjp import grad
 
 inf = np.inf
@@ -62,11 +64,45 @@ length(W)        # 4.0
 grad(length)(W)  # 1 for the edges 0 -> 1 -> 2 -> 3, and 0 for the others
 ```
 
+Other semirings answer other questions about the same program:
+
+| | the program above, with `W` and `start`, `end` in the semiring, gives |
+|---|---|
+| `REAL` | the number of paths (if the edges are 1) |
+| `MIN_PLUS` | the length of the shortest path |
+| `SOFTMIN(temperature)` | in between those two. Its gradient is the probability of each edge |
+| `MAX_TIMES` | the probability of the most likely path |
+| `BOOLEAN` | whether there is a path |
+| `POLYNOMIALS` | a polynomial with a term for every path (see `variables`) |
+| `INTEGERS_MOD(p)` | exact arithmetic. This is what `same_polynomial` uses |
+
+`lowrank` returns the approximation together with a bound on how wrong it is:
+
+```python
+from autodidax.core.primitives import sin
+from autodidax.tools.lowrank import lowrank
+
+A = np.exp(-np.subtract.outer(np.linspace(0, 3, 200), np.linspace(0, 3, 200)) ** 2)
+out = lowrank(lambda A: sin(A @ A / 50.), 5)(A)
+out          # Approx(float64[200,200], rank 5, error <= 2.5). It is really 0.31
+out.value    # the matrix
+```
+
 To add a primitive: define it in `core/primitives.py`, add an example to `tests/cases.py`, and run the tests.
 They fail until every interpreter has a rule for it.
 
     pip install -e .[test]
     pytest
+
+## Site
+
+A page where you can play with the interpreters. It runs this package in the browser, with [Pyodide](https://pyodide.org).
+
+    python site/build.py
+    python -m http.server -d _site
+
+The examples are the files in `site/cells`, and `tests/test_site.py` runs them. To publish it on GitHub Pages: set
+Settings > Pages > Source to "GitHub Actions", and run the `site` workflow by hand.
 
 questions;
 
