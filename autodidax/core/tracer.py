@@ -25,7 +25,9 @@ class Trace:
 class Tracer:
     _trace: Trace
 
-    __array_priority__ = 1000
+    # Makes `ndarray + tracer` defer to Tracer.__radd__, and `np.sin(tracer)` a
+    # clear TypeError: numpy functions bypass `bind`, so no interpreter sees them.
+    __array_ufunc__ = None
 
     @property
     def aval(self):
@@ -51,6 +53,8 @@ class Tracer:
     def __rpow__(self, other): return self.aval._rpow(self, other)
     def __sub__(self, other): return self.aval._sub(self, other)
     def __rsub__(self, other): return self.aval._rsub(self, other)
+    def __matmul__(self, other): return self.aval._matmul(self, other)
+    def __rmatmul__(self, other): return self.aval._rmatmul(self, other)
 
     def __getattr__(self, name):
         try:

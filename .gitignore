@@ -2,6 +2,8 @@
 __pycache__/
 *.py[codz]
 *$py.class
+.pytest_cache
+.ipynb
 
 # C extensions
 *.so
@@ -151,9 +153,6 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site
-
 # mypy
 .mypy_cache/
 .dmypy.json
@@ -208,3 +207,4 @@ __marimo__/
 __pycache__
 *.pyc
 *.egg-info
+_site/

@@ -1,163 +1,149 @@
-import pytest
 import numpy as np
-from autodidax.tools.jvp import jvp, grad
-from autodidax.core.primitives import sin, cos, add, mul, neg
-# from autodidax.interpreters.eval import eval_jaxpr # Not used directly here
-from autodidax.core.tracer import trace_stack #, new_main, MainTrace # new_main and MainTrace not directly used in test logic
-# from autodidax.interpreters.fgrad import JVPTrace # JVPTrace is used by jvp internally
+import pytest
 
+from autodidax.core.primitives import cos, exp, log, matmul, reduce_min, reduce_sum, sin, minimum
+from autodidax.tools.jaxprog import make_jaxpr
+from autodidax.tools.jvp import jacfwd, jvp
+from autodidax.tools.vjp import grad, hessian, jacrev, linearize, value_and_grad, vjp
 
-# It's important to ensure a clean trace_stack for each test
-# as global state can interfere between tests.
-@pytest.fixture(autouse=True)
-def clean_trace_stack_fixture():
-    original_trace_stack = list(trace_stack)
-    trace_stack.clear()
-    # Ensure a default evaluation context if none is active,
-    # similar to how JAX might implicitly handle it.
-    # This is a guess; actual JAX might do something more complex
-    # or expect explicit context management.
-    # For these tests, we might need to push a JVPTrace for jvp/grad to work.
-    # However, `jvp` itself creates a `new_main(JVPTrace)`.
-    # Let's rely on that and ensure the stack is clear.
-    yield
-    trace_stack.clear()
-    trace_stack.extend(original_trace_stack)
+def test_jvp_tangent_is_linear():
+    f = lambda x: sin(x) * x
+    d = lambda t: jvp(f, (2.,), (t,))[1]
+    assert d(1.) != 0
+    assert np.isclose(d(-3.), -3. * d(1.))
 
+def test_jvp_multiple_arguments():
+    # df = y^2 dx + 2 x y dy
+    y, y_dot = jvp(lambda x, y: x * y ** 2, (3., 5.), (0.1, 0.01))
+    assert np.isclose(y, 75.)
+    assert np.isclose(y_dot, 25 * 0.1 + 30 * 0.01)
 
-def test_jvp_sin():
-    # Test jvp of sin(x)
-    # d(sin(x))/dx = cos(x)
-    # jvp(f, (primals,), (tangents,)) returns (f(*primals), jvp_val)
-    # For f(x) = sin(x), primals = (x_val,), tangents = (x_dot,)
-    # Output: (sin(x_val), cos(x_val) * x_dot)
+def test_jvp_checks_shapes():
+    with pytest.raises(TypeError):
+        jvp(sin, (np.ones(3),), (1.,))
+    with pytest.raises(TypeError):
+        jvp(lambda x: x['a'], ({'a': 1.},), ({'b': 1.},))
 
-    x_val = 3.0
-    x_dot = 1.0  # Tangent, representing the direction of differentiation
+@pytest.mark.parametrize("x", [0.3, 2.])
+def test_grad_scalar(x):
+    # quotient, product and chain rule in one
+    f = lambda x: exp(sin(x)) / (1. + x ** 2)
+    expected = np.exp(np.sin(x)) * (np.cos(x) * (1 + x**2) - 2 * x) / (1 + x**2)**2
+    assert np.isclose(grad(f)(x), expected)
 
-    y, sin_deriv_at_3_times_x_dot = jvp(sin, (x_val,), (x_dot,))
+def test_grad_vector():
+    x = np.array([1., 2., 3.])
+    np.testing.assert_allclose(grad(lambda x: reduce_sum(sin(x)))(x), np.cos(x))
 
-    expected_y = np.sin(x_val)
-    expected_sin_deriv = np.cos(x_val) * x_dot
+def test_grad_matrix():
+    """d/dA (x^T A y) = x y^T. Not symmetric, so a transposed result is wrong."""
+    x, y = np.array([1., 2.]), np.array([3., 4., 5.])
+    g = grad(lambda A: matmul(matmul(x, A), y))(np.ones((2, 3)))
+    np.testing.assert_allclose(g, np.outer(x, y))
 
-    assert np.isclose(y, expected_y), f"Expected {expected_y}, got {y}"
-    assert np.isclose(sin_deriv_at_3_times_x_dot, expected_sin_deriv), f"Expected {expected_sin_deriv}, got {sin_deriv_at_3_times_x_dot}"
+def test_grad_pytree():
+    f = lambda p: reduce_sum(p['w'] * p['w']) * p['b'][0]
+    g = grad(f)({'w': np.array([1., 2.]), 'b': [3.]})
+    np.testing.assert_allclose(g['w'], [6., 12.])
+    np.testing.assert_allclose(g['b'][0], 5.)
 
-def test_jvp_cos():
-    # Test jvp of cos(x)
-    # d(cos(x))/dx = -sin(x)
-    x_val = np.pi / 4.0
-    x_dot = 1.0
+def test_grad_is_of_the_first_argument():
+    assert np.isclose(grad(lambda x, y: x * y ** 2)(3., 5.), 25.)
 
-    y, cos_deriv_times_x_dot = jvp(cos, (x_val,), (x_dot,))
+def test_grad_requires_scalar_output():
+    with pytest.raises(TypeError):
+        grad(sin)(np.ones(3))
+    with pytest.raises(TypeError):
+        grad(lambda x: (x, x))(1.)
 
-    expected_y = np.cos(x_val)
-    expected_cos_deriv = -np.sin(x_val) * x_dot
+def test_grad_keeps_float32():
+    assert grad(lambda x: reduce_sum(x * x))(np.ones(2, np.float32)).dtype == np.float32
 
-    assert np.isclose(y, expected_y)
-    assert np.isclose(cos_deriv_times_x_dot, expected_cos_deriv)
+def test_higher_order():
+    # sin -> cos -> -sin -> -cos -> sin
+    f, expected = sin, [np.sin, np.cos, lambda x: -np.sin(x), lambda x: -np.cos(x), np.sin]
+    for e in expected:
+        assert np.isclose(f(0.7), e(0.7))
+        f = grad(f)
 
-def test_grad_sin():
-    # Test grad of sin(x)
-    # grad(f)(x) computes the gradient of f at x.
-    # For f(x) = sin(x), grad(f)(x) = cos(x)
+def test_hessian():
+    # f = x^T A x has hessian A + A^T
+    A = np.array([[1., 2.], [5., 3.]])
+    f = lambda x: matmul(x, matmul(A, x)) * 0.5 + reduce_sum(x ** 3)
+    x = np.array([0.3, 0.4])
+    expected = (A + A.T) / 2 + np.diag(6 * x)
+    np.testing.assert_allclose(hessian(f)(x), expected)
+    np.testing.assert_allclose(jacrev(grad(f))(x), expected)  # reverse over reverse
+    np.testing.assert_allclose(grad(lambda x: reduce_sum(jvp(f, (x,), (np.array([1., 0.]),))[1]))(x), expected[0])
 
-    grad_sin = grad(sin)
-    x_val = 3.0
+@pytest.mark.parametrize("jac", [jacfwd, jacrev])
+def test_jacobian(jac):
+    """The output, the input and their number of axes are all different."""
+    A, B = np.arange(6.).reshape(2, 3), np.arange(20.).reshape(4, 5)
+    X = np.ones((3, 4))
+    J = jac(lambda X: matmul(matmul(A, X), B))(X)
+    np.testing.assert_allclose(J, np.einsum('ij,kl->iljk', A, B))
 
-    # The grad function in jvp.py is defined as `lambda x: jvp(f, (x,), (1.,))[1]`
-    # So it directly returns the tangent part, assuming an input tangent of 1.0
-    sin_deriv_at_3 = grad_sin(x_val)
-    expected_sin_deriv = np.cos(x_val)
+def test_vjp_multiple_inputs_and_outputs():
+    f = lambda x, d: {'a': x * d['y'], 'b': [sin(x)]}
+    out, f_vjp = vjp(f, 2., {'y': 3.})
+    assert out['a'] == 6.
+    x_ct, d_ct = f_vjp({'a': 10., 'b': [100.]})
+    assert np.isclose(x_ct, 10 * 3 + 100 * np.cos(2.))
+    assert np.isclose(d_ct['y'], 10 * 2)
+    with pytest.raises(TypeError):
+        f_vjp(1.)
 
-    assert np.isclose(sin_deriv_at_3, expected_sin_deriv)
+def test_linearize_evaluates_f_once():
+    calls = []
+    def f(x):
+        calls.append(1)
+        return sin(x) * x
+    y, df = linearize(f, 2.)
+    slope = np.cos(2.) * 2. + np.sin(2.)
+    assert np.isclose(y, np.sin(2.) * 2.)
+    assert np.isclose(df(1.), slope) and np.isclose(df(-3.), -3 * slope)
+    assert len(calls) == 1
 
-def test_grad_cos():
-    # Test grad of cos(x)
-    # grad(cos)(x) = -sin(x)
-    grad_cos = grad(cos)
-    x_val = np.pi / 6.0
+def test_reverse_mode_program_size_does_not_depend_on_input_size():
+    f = lambda x: reduce_sum(sin(x) * exp(x))
+    sizes = {len(make_jaxpr(grad(f), np.ones(n))[0].eqns) for n in (1, 10, 100)}
+    assert len(sizes) == 1
 
-    cos_deriv = grad_cos(x_val)
-    expected_cos_deriv = -np.sin(x_val)
+def test_value_and_grad():
+    y, g = value_and_grad(lambda x: x * x)(3.)
+    assert (y, g) == (9., 6.)
 
-    assert np.isclose(cos_deriv, expected_cos_deriv)
+def test_ties_of_min_are_shared():
+    x = np.array([2., 1., 5., 1.])
+    np.testing.assert_allclose(grad(reduce_min)(x), [0., 0.5, 0., 0.5])
+    assert grad(lambda x: minimum(x, x))(3.) == 1.
+    assert grad(lambda x: minimum(x, 3.))(3.) == 0.5
 
-def test_jvp_linear():
-    # f(x) = 2x + 1
-    def linear_func(x):
-        # Need to use autodidax primitives if we expect them to be traced
-        # For simplicity, assuming eval_jaxpr can handle Python numbers with traced ops
-        # However, true JAX would require JAX ops here.
-        # Let's use `add` and `mul` if they are traceable as defined.
-        # Primitives like `add` and `mul` expect Tracers or compatible types.
-        # If x is a float, this won't work directly with `add_p` or `mul_p`
-        # unless `jvp` correctly wraps them.
-        # The `jvp` implementation creates `JVPTracer` instances.
-        return add(mul(2.0, x), 1.0)
+def test_perturbation_confusion():
+    """
+    d/dx [x * d/dy (x + y)] = 1. If the tangents of the two derivatives are mixed up,
+    then d/dy (x + y) looks like 2.
+    """
+    assert grad(lambda x: x * grad(lambda y: x + y)(1.))(1.) == 1.
 
-    x_val = 5.0
-    x_dot = 1.0
+def test_pow_at_zero_and_below():
+    """x^n is fine for x <= 0, although the general rule involves log(x) and x^-1."""
+    for n, x, expected in [(2, 0., 0.), (2, -3., -6.), (3, -2., 12.), (1, 0., 1.), (0, 0., 0.)]:
+        with np.errstate(all='raise'):
+            assert grad(lambda x: x ** n)(x) == expected, (n, x)
+    assert grad(grad(lambda x: x ** 2))(0.) == 2.
+    assert grad(grad(grad(lambda x: x ** 2)))(0.) == 0.
 
-    y, y_dot = jvp(linear_func, (x_val,), (x_dot,))
+def test_grad_through_control_flow():
+    def f(x):
+        for _ in range(3):
+            x = x * 2. if x < 5. else log(x)
+        return x
+    # 2 -> 4 -> 8 -> log(8), so f(x) = log(4x)
+    assert np.isclose(grad(f)(2.), 0.5)
+    assert np.isclose(f(2.), np.log(8.))
 
-    expected_y = 2.0 * x_val + 1.0 # 11.0
-    expected_y_dot = 2.0 * x_dot    # 2.0
-
-    assert np.isclose(y, expected_y)
-    assert np.isclose(y_dot, expected_y_dot)
-
-def test_grad_quadratic():
-    # f(x) = x^2 - 3x + 2
-    # f'(x) = 2x - 3
-    def quadratic_func(x):
-        # x_squared = mul(x, x)
-        # term_3x = mul(3.0, x)
-        # return add(sub(x_squared, term_3x), 2.0) # Assuming sub is defined
-        # Re-implementing with available primitives:
-        # f(x) = x*x + (-3)*x + 2
-        x_squared = mul(x, x)
-        neg_3_times_x = mul(neg(3.0), x) # or mul(-3.0, x) if neg not needed for const
-        return add(add(x_squared, neg_3_times_x), 2.0)
-
-    grad_quadratic = grad(quadratic_func)
-    x_val = 4.0
-
-    # f'(4.0) = 2*4 - 3 = 8 - 3 = 5
-    y_prime = grad_quadratic(x_val)
-    expected_y_prime = 2 * x_val - 3
-
-    assert np.isclose(y_prime, expected_y_prime)
-
-from autodidax.core.primitives import reduce_sum
-
-def test_jvp_with_numpy_array():
-    # f(x) = sum(sin(x)) where x is a numpy array
-    def sum_sin_numpy(x_arr): # x_arr will be a JVPTracer
-        sinned_x = sin(x_arr) # sin is autodidax.core.primitives.sin; sinned_x is JVPTracer
-        return reduce_sum(sinned_x) # reduce_sum is autodidax.core.primitives.reduce_sum
-
-    x_val_arr = np.array([1.0, 2.0, 3.0])
-    x_dot_arr = np.array([0.1, 0.2, 0.3])
-
-    # The current `grad` and `jvp` in `jvp.py` might not directly support array tangents (1.0)
-    # for array inputs in `grad`. `jvp` should be more flexible.
-    # We need to ensure that primitives and JVPTrace handle numpy arrays.
-
-    y, y_dot = jvp(sum_sin_numpy, (x_val_arr,), (x_dot_arr,))
-
-    expected_y = np.sum(np.sin(x_val_arr))
-    # For f(x) = sum(sin(x_i)), JVP is sum(cos(x_i) * x_dot_i)
-    expected_y_dot = np.sum(np.cos(x_val_arr) * x_dot_arr)
-
-    assert np.isclose(y, expected_y)
-    assert np.isclose(y_dot, expected_y_dot)
-
-# Placeholder for a test that might require a specific evaluation context
-# if primitives don't automatically work with numbers/numpy arrays inside jvp
-def test_jvp_custom_eval_context_if_needed():
-    # This test is more about ensuring the environment is right.
-    # If tests fail because primitives aren't evaluating numbers correctly,
-    # we might need to push an EvalTrace or similar.
-    # For now, assuming JVPTrace handles this.
-    pass
+def test_constant_function():
+    assert grad(lambda x: 3.)(1.) == 0.
+    assert grad(lambda x: cos(2.))(1.) == 0.

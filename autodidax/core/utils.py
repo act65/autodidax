@@ -14,7 +14,8 @@ def unzip2(pairs):
 
 jax_types = {bool, int, float,
     np.bool_, np.int32, np.int64, np.float32, np.float64, np.ndarray,
-    np.float16, np.int8, np.int16
+    np.float16, np.int8, np.int16,
+    np.uint8, np.uint16, np.uint32, np.uint64
 }
 
 def find_top_trace(xs) -> Trace:
@@ -34,7 +35,8 @@ def full_lower(val: Any):
 
 def full_raise(trace: Trace, val: Any) -> Tracer:
     if not isinstance(val, Tracer):
-        assert type(val) in jax_types
+        if type(val) not in jax_types:
+            raise TypeError(f"{type(val)} is not a valid autodidax type")
         return trace.pure(val)
     level = trace.main.level
     if val._trace.main is trace.main:

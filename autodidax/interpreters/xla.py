@@ -1,170 +1,170 @@
-# from jax._src.lib import xla_client as xc
-from jax._src import xla_bridge as xb
-from jax._src.lib import xla_client as xc
-import sys # for exiting
-print("--- dir(jax._src.lib.xla_client) ---")
-print(dir(xc))
-print("--- end dir(jax._src.lib.xla_client) ---")
-# sys.exit(0) # Keep this commented for now, let collection fail if it still does.
+"""
+jit: compile a jaxpr with XLA.
 
-# xe and xops are removed, assuming ops are methods on XlaBuilder (c)
-# or come from jax.lax for higher-level ops.
+This used to build HLO with xla_client.XlaBuilder, which jaxlib has removed. Instead,
+evaluate our jaxpr with jax.numpy inside of jax.jit: only public API, and JAX does the
+lowering. Needs jax (`pip install autodidax[jit]`), so only import this if you use it.
+"""
+from functools import lru_cache, partial
 
+import jax
+import jax.numpy as jnp
 import numpy as np
-from functools import partial, lru_cache
-from typing import Any, Dict, List, Tuple
 
-from autodidax.utils.prog import Jaxpr, typecheck_jaxpr, Var, Atom
+from autodidax.core.array import raise_to_shaped, get_aval
 from autodidax.core.primitives import (
     reduce_sum_p, add_p, mul_p, neg_p, sin_p, cos_p, greater_p, less_p, broadcast_p,
-    bind, Primitive)
-from autodidax.core.array import ShapedArray, raise_to_shaped, get_aval
-from autodidax.utils.tree import tree_unflatten
-from autodidax.tools.jaxprog import make_jaxpr
-
+    div_p, pow_p, matmul_p, exp_p, log_p, transpose_p,
+    min_p, reduce_min_p, where_p, bind, Primitive)
+from autodidax.interpreters.batch import vmap_rules
 from autodidax.interpreters.eval import impl_rules
+from autodidax.interpreters.fgrad import jvp_rules
+from autodidax.interpreters.jaxprs import split_list
+from autodidax.interpreters.linear import Linear, backward_pass, linearize_flat, transpose_rules
+from autodidax.tools.jaxprog import make_jaxpr
+from autodidax.tools.vmap import vmap
+from autodidax.utils.prog import Jaxpr, Var, abstract_eval_rules, jaxpr_as_fun, typecheck_jaxpr
+from autodidax.utils.tree import tree_flatten, tree_unflatten
 
 xla_call_p = Primitive('xla_call')
 
-class IDHashable:
-    val: Any
-
-    def __init__(self, val):
-        self.val = val
-
-    def __hash__(self) -> int:
-        return id(self.val)
-
-    def __eq__(self, other):
-        return type(other) is IDHashable and id(self.val) == id(other.val)
-
-def xla_call_impl(*args, jaxpr: Jaxpr, num_consts: int):
-    consts, args = args[:num_consts], args[num_consts:]
-    hashable_consts = tuple(map(IDHashable, consts))
-    execute = xla_callable(IDHashable(jaxpr), hashable_consts)
-    return execute(*args)
-impl_rules[xla_call_p] = xla_call_impl
-
-@lru_cache()
-def xla_callable(hashable_jaxpr: IDHashable,
-                    hashable_consts: Tuple[IDHashable, ...]):
-    jaxpr: Jaxpr = hashable_jaxpr.val
-    typecheck_jaxpr(jaxpr)
-    consts = [x.val for x in hashable_consts]
-    in_avals = [v.aval for v in jaxpr.in_binders[len(consts):]]
-    c = xc.XlaBuilder('xla_call')
-    xla_consts = _xla_consts(c, consts)
-    xla_params = _xla_params(c, in_avals)
-    outs = jaxpr_subcomp(c, jaxpr, xla_consts + xla_params)
-    out = c.Tuple(outs) # Changed xops.Tuple(c, outs) to c.Tuple(outs)
-    compiled = xb.get_backend(None).compile(
-        xc._xla.mlir.xla_computation_to_mlir_module(c.build(out)))
-    return partial(execute_compiled, compiled, [v.aval for v in jaxpr.outs])
-
-def _xla_consts(c: xc.XlaBuilder, consts: List[Any]) -> List[xc.XlaOp]: # Changed xe.XlaBuilder to xc.XlaBuilder, xe.XlaOp to xc.XlaOp
-    unique_consts = {id(cnst): cnst for cnst in consts}
-    xla_consts = {
-        id_: c.ConstantLiteral(cnst) for id_, cnst in unique_consts.items()} # Changed xops.ConstantLiteral(c, cnst) to c.ConstantLiteral(cnst)
-    return [xla_consts[id(cnst)] for cnst in consts]
-
-def _xla_params(c: xc.XlaBuilder, avals_in: List[ShapedArray]) -> List[xc.XlaOp]: # Changed xe.XlaBuilder to xc.XlaBuilder, xe.XlaOp to xc.XlaOp
-    return [c.Parameter(i, _xla_shape(a)) for i, a in enumerate(avals_in)] # Changed xops.Parameter(c, i, shape) to c.Parameter(i, shape)
-
-def _xla_shape(aval: ShapedArray) -> xc.Shape: # Changed xe.Shape to xc.Shape
-    return xc.Shape.array_shape(xc.dtype_to_etype(aval.dtype), aval.shape)
-
 def jit(f):
+    """Like in JAX, `f` is traced once per input type. So it needs to be pure."""
+    @lru_cache()
+    def trace(in_tree, *avals_in):
+        return make_jaxpr(f, *tree_unflatten(in_tree, avals_in))
+
     def f_jitted(*args):
-        avals_in = [raise_to_shaped(get_aval(x)) for x in args]
-        jaxpr, consts, out_tree = make_jaxpr(f, *avals_in)
-        outs = bind(xla_call_p, *consts, *args, jaxpr=jaxpr, num_consts=len(consts))
+        args_flat, in_tree = tree_flatten(args)
+        avals_in = [raise_to_shaped(get_aval(x)) for x in args_flat]
+        jaxpr, consts, out_tree = trace(in_tree, *avals_in)
+        outs = bind(xla_call_p, *consts, *args_flat, jaxpr=jaxpr)
         return tree_unflatten(out_tree, outs)
     return f_jitted
 
-def jaxpr_subcomp(c: xc.XlaBuilder, jaxpr: Jaxpr, args: List[xc.XlaOp] # Changed xe.XlaBuilder to xc.XlaBuilder, xe.XlaOp to xc.XlaOp
-                  ) -> xc.XlaOp: # Changed xe.XlaOp to xc.XlaOp
-    env: Dict[Var, xc.XlaOp] = {} # Changed xe.XlaOp to xc.XlaOp
+# --- evaluation
 
-    def read(x: Atom) -> xc.XlaOp: # Changed xe.XlaOp to xc.XlaOp
-        return env[x] if type(x) is Var else c.Constant(np.asarray(x.val)) # Changed xops.Constant(c, ...) to c.Constant(...)
+def xla_call_impl(*args, jaxpr: Jaxpr):
+    # without x64, jax would silently turn our float64s into float32s
+    with jax.enable_x64(True):
+        outs = xla_callable(jaxpr)(*args)
+    return [np.array(out) for out in outs]
+impl_rules[xla_call_p] = xla_call_impl
 
-    def write(v: Var, val: xc.XlaOp) -> None: # Changed xe.XlaOp to xc.XlaOp
-        env[v] = val
+@lru_cache()  # keyed on the identity of the jaxpr
+def xla_callable(jaxpr: Jaxpr):
+    typecheck_jaxpr(jaxpr)
+    return jax.jit(partial(jaxpr_subcomp, jaxpr))
 
-    map(write, jaxpr.in_binders, args)
+def jaxpr_subcomp(jaxpr: Jaxpr, *args):
+    # like eval_jaxpr, but args are jax's tracers instead of ours
+    env = dict(zip(jaxpr.in_binders, args))
+    read = lambda x: env[x] if type(x) is Var else x.val
+
     for eqn in jaxpr.eqns:
-        in_avals = [x.aval for x in eqn.inputs]
-        in_vals = map(read, eqn.inputs)
-        rule = xla_translations[eqn.primitive]
-        out_vals = rule(c, in_avals, in_vals, **eqn.params)
-        map(write, eqn.out_binders, out_vals)
-    return map(read, jaxpr.outs)
-
-def execute_compiled(compiled, out_avals, *args):
-    input_bufs = [input_handlers[type(x)](x) for x in args]
-    out_bufs = compiled.execute(input_bufs)
-    return [handle_result(aval, buf) for aval, buf in zip(out_avals, out_bufs)]
-
-default_input_handler = xb.get_backend(None).buffer_from_pyval
-input_handlers = {ty: default_input_handler for ty in
-                  [bool, int, float, np.ndarray, np.float64, np.float32]}
-
-def handle_result(aval: ShapedArray, buf):
-    del aval  # Unused for now
-    return np.asarray(buf)
+        in_vals = [jnp.asarray(read(x), x.aval.dtype) for x in eqn.inputs]
+        out_avals = [v.aval for v in eqn.out_binders]
+        out_vals = xla_translations[eqn.primitive](out_avals, *in_vals, **eqn.params)
+        env.update(zip(eqn.out_binders, out_vals))
+    return [jnp.asarray(read(x), x.aval.dtype) for x in jaxpr.outs]
 
 xla_translations = {}
 
-# New direct_translation that calls methods on the builder instance
-def direct_translation_builder(method_name: str, c: xc.XlaBuilder, in_avals: List[ShapedArray], in_vals: List[xc.XlaOp]):
-    del in_avals # in_avals might be needed for type checking or specific op dispatch later
-    method = getattr(c, method_name)
-    return [method(*in_vals)]
+def direct_translation(op, out_avals, *in_vals):
+    # jax and numpy promote dtypes differently, so do it explicitly
+    out_aval, = out_avals
+    return [op(*(x.astype(out_aval.dtype) for x in in_vals))]
 
-xla_translations[add_p] = partial(direct_translation_builder, 'Add')
-xla_translations[mul_p] = partial(direct_translation_builder, 'Mul')
-xla_translations[neg_p] = partial(direct_translation_builder, 'Neg')
-xla_translations[sin_p] = partial(direct_translation_builder, 'Sin')
-xla_translations[cos_p] = partial(direct_translation_builder, 'Cos')
-xla_translations[greater_p] = partial(direct_translation_builder, 'Gt') # Or Greater
-xla_translations[less_p] = partial(direct_translation_builder, 'Lt')    # Or Less
+xla_translations[add_p] = partial(direct_translation, jnp.add)
+xla_translations[mul_p] = partial(direct_translation, jnp.multiply)
+xla_translations[div_p] = partial(direct_translation, jnp.divide)
+xla_translations[pow_p] = partial(direct_translation, jnp.power)
+xla_translations[matmul_p] = partial(direct_translation, jnp.matmul)
+xla_translations[neg_p] = partial(direct_translation, jnp.negative)
+xla_translations[sin_p] = partial(direct_translation, jnp.sin)
+xla_translations[cos_p] = partial(direct_translation, jnp.cos)
+xla_translations[exp_p] = partial(direct_translation, jnp.exp)
+xla_translations[log_p] = partial(direct_translation, jnp.log)
+xla_translations[min_p] = partial(direct_translation, jnp.minimum)
+xla_translations[reduce_min_p] = lambda out_avals, x, *, axis: [jnp.min(x, axis)]
+xla_translations[where_p] = lambda out_avals, cond, x, y: [
+    jnp.where(cond, x.astype(out_avals[0].dtype), y.astype(out_avals[0].dtype))]
 
-def reduce_sum_translation(c: xc.XlaBuilder, in_avals: List[ShapedArray], in_vals: List[xc.XlaOp], *, axis):
-    (x_aval,), (x,) = in_avals, in_vals
-    # zero = xops.ConstantLiteral(c, np.array(0, x_aval.dtype)) # Old
-    zero = c.ConstantLiteral(np.array(0, x_aval.dtype)) # New
+def compare_translation(op, out_avals, x, y):
+    dtype = np.promote_types(x.dtype, y.dtype)
+    return [op(x.astype(dtype), y.astype(dtype))]
+xla_translations[greater_p] = partial(compare_translation, jnp.greater)
+xla_translations[less_p] = partial(compare_translation, jnp.less)
 
-    # The reduction function itself needs to be built using the builder 'subc'
-    # subc = xc.XlaBuilder('add') # This creates a new builder for the subcomputation
-    # shape = _xla_shape(ShapedArray((), x_aval.dtype))
-    # param0 = subc.Parameter(0, shape)
-    # param1 = subc.Parameter(1, shape)
-    # subc.Add(param0, param1)
-    # add_computation = subc.build()
-    # This part needs careful review of how to build reduction computations.
-    # For now, I'll assume a simpler path if available, or this will error.
-    # The original xops.Add(xops.Parameter(...)) suggests the ops were composable.
-    # If c.Add returns an XlaOp, then subc.Add should be used.
+xla_translations[reduce_sum_p] = lambda out_avals, x, *, axis: [
+    jnp.sum(x, axis, dtype=out_avals[0].dtype)]
+xla_translations[transpose_p] = lambda out_avals, x, *, perm: [jnp.transpose(x, perm)]
+xla_translations[broadcast_p] = lambda out_avals, x, *, shape, axes: [
+    jnp.broadcast_to(jnp.expand_dims(x, axes), shape)]
+xla_translations[xla_call_p] = lambda out_avals, *in_vals, jaxpr: jaxpr_subcomp(jaxpr, *in_vals)
 
-    # Let's replicate the structure of creating a subcomputation for reduce.
-    # This is a common pattern in XLA.
-    sub_builder = xc.XlaBuilder(f"{c.name()}_reduce_sum_sub")
-    # Define parameters for the subcomputation (reducer)
-    # These shapes are scalar, matching the elements being reduced.
-    param_shape = _xla_shape(ShapedArray(tuple(), dtype=x_aval.dtype))
-    p0 = sub_builder.Parameter(0, param_shape)
-    p1 = sub_builder.Parameter(1, param_shape)
-    # Define the operation for the subcomputation
-    sub_builder.Add(p0, p1)
-    add_computation = sub_builder.build()
+# --- the other interpreters: transform the jaxpr, and call the result
+# (This is why jit is a primitive, instead of an interpreter. Then grad and vmap can
+# reach inside of it, and the result is still compiled.)
 
-    # return [xops.Reduce(c, [x], [zero], subc.build(), axis)] # Old
-    return [c.Reduce([x], [zero], add_computation, axis)] # New, assuming c.Reduce exists
-xla_translations[reduce_sum_p] = reduce_sum_translation
+abstract_eval_rules[xla_call_p] = lambda *in_types, jaxpr: typecheck_jaxpr(jaxpr).out_types
 
-def broadcast_translation(c: xc.XlaBuilder, in_avals: List[ShapedArray], in_vals: List[xc.XlaOp], *, shape, axes):
-    x, = in_vals
-    dims_complement = [i for i in range(len(shape)) if i not in axes]
-    # return [xops.BroadcastInDim(x, shape, dims_complement)] # Old
-    return [c.BroadcastInDim(x, shape, dims_complement)] # New, assuming c.BroadcastInDim exists
-xla_translations[broadcast_p] = broadcast_translation
+@lru_cache()
+def linearize_jaxpr(jaxpr: Jaxpr):
+    """
+    Split the jvp in two programs, one for the primals and one for the tangents:
+        forward: primals -> (outs, residuals),  linear: (residuals, tangents) -> out tangents
+    Compiled as one, the primal outputs would seem to depend on the tangents, and
+    reverse mode has to evaluate the primals before it knows any (co)tangents.
+    """
+    linear = []
+    def forward(*primals):
+        outs, linear_jaxpr, residuals = linearize_flat(jaxpr_as_fun(jaxpr), primals)
+        linear.append(linear_jaxpr)
+        return outs + residuals
+    forward_jaxpr, consts, _ = make_jaxpr(forward, *(v.aval for v in jaxpr.in_binders))
+    return forward_jaxpr, consts, linear[0]
+
+def xla_call_jvp(primals, tangents, *, jaxpr):
+    forward_jaxpr, consts, linear_jaxpr = linearize_jaxpr(jaxpr)
+    outs = bind(xla_call_p, *consts, *primals, jaxpr=forward_jaxpr)
+    outs, residuals = split_list(outs, len(jaxpr.outs))
+    return outs, bind(xla_call_p, *residuals, *tangents, jaxpr=linear_jaxpr)
+jvp_rules[xla_call_p] = xla_call_jvp
+
+@lru_cache()
+def transpose_jaxpr(jaxpr: Jaxpr, is_linear):
+    in_avals = [v.aval for v in jaxpr.in_binders]
+    def transposed(known, cts):
+        known = iter(known)
+        args = [Linear(aval) if lin else next(known) for aval, lin in zip(in_avals, is_linear)]
+        return backward_pass(jaxpr, args, cts)
+    known_avals = [aval for aval, lin in zip(in_avals, is_linear) if not lin]
+    new_jaxpr, consts, _ = make_jaxpr(transposed, known_avals, [x.aval for x in jaxpr.outs])
+    return new_jaxpr, consts
+
+def xla_call_transpose(cts, inputs, *, jaxpr):
+    is_linear = tuple(isinstance(x, Linear) for x in inputs)
+    new_jaxpr, consts = transpose_jaxpr(jaxpr, is_linear)
+    cts = [np.zeros(x.aval.shape, x.aval.dtype) if ct is None else ct for x, ct in zip(jaxpr.outs, cts)]
+    known = [x for x in inputs if not isinstance(x, Linear)]
+    cts_in = iter(bind(xla_call_p, *consts, *known, *cts, jaxpr=new_jaxpr))
+    return [next(cts_in) if lin else None for lin in is_linear]
+transpose_rules[xla_call_p] = xla_call_transpose
+
+@lru_cache()
+def vmap_jaxpr(jaxpr: Jaxpr, axis_size: int, bdims_in):
+    def batched_aval(aval, bdim):
+        if bdim is None: return aval
+        shape = list(aval.shape)
+        shape.insert(bdim, axis_size)
+        return type(aval)(tuple(shape), aval.dtype)
+    in_avals = [batched_aval(v.aval, d) for v, d in zip(jaxpr.in_binders, bdims_in)]
+    new_jaxpr, new_consts, _ = make_jaxpr(vmap(jaxpr_as_fun(jaxpr), bdims_in), *in_avals)
+    return new_jaxpr, new_consts
+
+def xla_call_vmap(axis_size, vals_in, dims_in, *, jaxpr):
+    new_jaxpr, new_consts = vmap_jaxpr(jaxpr, axis_size, tuple(dims_in))
+    outs = bind(xla_call_p, *new_consts, *vals_in, jaxpr=new_jaxpr)
+    return outs, [0] * len(outs)
+vmap_rules[xla_call_p] = xla_call_vmap
