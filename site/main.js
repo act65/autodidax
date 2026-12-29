@@ -1,47 +1,114 @@
 const $ = (id) => document.getElementById(id);
+const examples = JSON.parse($("examples").textContent);
+const code = $("code");
 
 // --- python
 
-const worker = new Worker("worker.js", { type: "module" });
+const PATIENCE = 15; // seconds, before we assume that the program never stops
+let worker, ready, nextId = 0;
 const waiting = new Map();
-let nextId = 0;
 
-function python(name, args) {
-  return new Promise((resolve, reject) => {
-    waiting.set(++nextId, { resolve, reject });
-    worker.postMessage({ id: nextId, name, args });
+function startPython() {
+  worker = new Worker("worker.js", { type: "module" });
+  ready = new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => {
+      if (data.ready) return resolve();
+      if (data.failed) return reject(new Error(data.failed));
+      waiting.get(data.id)(data.result);
+      waiting.delete(data.id);
+    };
+    worker.onerror = (e) => reject(new Error(e.message || "the worker could not be loaded"));
+  });
+  ready.catch((e) => fail(`Python did not start. Reload the page to try again. (${e.message})`));
+}
+
+async function interpret(args) {
+  await ready;
+  return new Promise((resolve) => {
+    const id = ++nextId;
+    const timer = setTimeout(() => {
+      worker.terminate();
+      waiting.delete(id);
+      startPython();
+      resolve({ error: `The program ran for more than ${PATIENCE} seconds, so it was stopped.` });
+    }, 1000 * PATIENCE);
+    waiting.set(id, (result) => { clearTimeout(timer); resolve(result); });
+    worker.postMessage({ id, args });
   });
 }
 
-function failed(message) {
-  $("status").textContent = `Python did not start, so the examples don’t run. Reload the page to try again. (${message})`;
-  $("status").classList.add("failed");
+// --- the question
+
+const chosen = () => document.querySelector("input[name=interpreter]:checked").value;
+const temperature = () => +(10 ** +$("temperature").value).toFixed(2);
+
+function question() {
+  return {
+    code: code.value, interpreter: chosen(), of_gradient: $("of-gradient").checked,
+    options: { order: +$("order").value, rank: +$("rank").value, noise: +$("noise").value, algebra: $("algebra").value, temperature: temperature() },
+  };
 }
 
-worker.onmessage = ({ data }) => {
-  if (data.ready) {
-    $("status").textContent = "Python is running. Everything below is live.";
-    document.querySelectorAll(".run").forEach((b) => { b.disabled = false; });
-  } else if (data.failed) {
-    failed(data.failed);
-  } else {
-    const { resolve, reject } = waiting.get(data.id);
-    waiting.delete(data.id);
-    if (data.error === undefined) resolve(data.result); else reject(new Error(data.error));
-  }
-};
-worker.onerror = (e) => failed(e.message || "the worker could not be loaded");
+// One at a time, and only the most recent question waits.
+let busy = false, again = false;
+async function update() {
+  showOptions();
+  if (busy) { again = true; return; }
+  busy = true;
+  $("result").setAttribute("aria-busy", "true");
+  do {
+    again = false;
+    let result;
+    try { result = await interpret(question()); } catch { break; } // startPython tells what is wrong
+    // while something is dragged, show what we have. otherwise only show the answer to this question
+    if (!again || dragging) show(result);
+  } while (again);
+  busy = false;
+  $("result").setAttribute("aria-busy", "false");
+}
 
-// For sliders and dragging: one call at a time, and only the most recent one waits.
-function latest(call, show, fail = (e) => console.error(e)) {
-  let busy = false, next = null;
-  return async function update(...args) {
-    if (busy) { next = args; return; }
-    busy = true;
-    try { show(await call(...args), ...args); } catch (e) { fail(e); }
-    busy = false;
-    if (next) { const a = next; next = null; update(...a); }
-  };
+function showOptions() {
+  document.querySelectorAll("#options [data-for]").forEach((el) => {
+    el.hidden = el.dataset.for !== chosen() || (el.dataset.algebra && el.dataset.algebra !== $("algebra").value);
+    const output = el.querySelector("output"), input = el.querySelector("input");
+    if (output) output.textContent = input.id === "temperature" ? temperature().toFixed(2) : input.value;
+  });
+}
+
+let typing;
+code.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(update, 400); });
+$("interpreters").addEventListener("change", update);
+$("options").addEventListener("input", update);
+$("example").addEventListener("change", () => {
+  const example = examples[$("example").value];
+  code.value = example.code;
+  code.scrollTop = 0;
+  $("of-gradient").checked = false;
+  document.querySelector(`input[name=interpreter][value=${example.interpreter}]`).checked = true;
+  update();
+});
+
+// Moving something in a figure changes the numbers in the program.
+let dragging = false;
+function rewrite(pattern, text) {
+  if (!pattern.test(code.value)) return false;
+  code.value = code.value.replace(pattern, () => text);
+  update();
+  return true;
+}
+const variable = (name) => new RegExp(`^${name} *= *-?[\\d.]+(e-?\\d+)? *$`, "m");
+const PLACES = /^places *= *\[[^\]]*\]/m;
+
+function drag(el, move) {
+  el.addEventListener("pointerdown", (ev) => {
+    el.setPointerCapture(ev.pointerId);
+    dragging = true;
+    hideTooltip();
+    move(ev);
+    const stop = () => { dragging = false; el.removeEventListener("pointermove", move); update(); };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("lostpointercapture", stop, { once: true });
+  });
 }
 
 // --- helpers
@@ -54,24 +121,16 @@ function svg(tag, attributes = {}, parent = null, text = null) {
   return el;
 }
 
-function table(columns, rows) {
-  const el = document.createElement("table");
-  const row = (cells, tag, parent) => {
-    const tr = document.createElement("tr");
-    for (const cell of cells) {
-      const td = document.createElement(tag);
-      td.textContent = cell;
-      if (tag === "th" || typeof cell === "number" || /^[-\d.]/.test(cell)) td.className = tag === "th" ? "" : "number";
-      tr.append(td);
-    }
-    parent.append(tr);
-  };
-  row(columns, "th", el.createTHead());
-  const body = el.createTBody();
-  rows.forEach((r) => row(r, "td", body));
-  // headers line up with their numbers
-  if (rows.length) [...body.rows[0].cells].forEach((td, i) => { el.tHead.rows[0].cells[i].className = td.className; });
+function html(tag, attributes = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), attributes);
+  el.append(...children);
   return el;
+}
+
+function table({ columns, rows }) {
+  const isNumber = (i) => rows.every((r) => /^(-?[\d.,]+(e[-+]?\d+)?|nan|inf|undefined)$/.test(r[i]));
+  const row = (cells, tag) => html("tr", {}, ...cells.map((c, i) => html(tag, { className: isNumber(i) ? "number" : "", textContent: c })));
+  return html("table", {}, html("thead", {}, row(columns, "th")), html("tbody", {}, ...rows.map((r) => row(r, "td"))));
 }
 
 function showTooltip(text, event) {
@@ -83,313 +142,248 @@ function showTooltip(text, event) {
   tip.style.top = `${event.clientY + 18 + height > innerHeight ? event.clientY - height - 12 : event.clientY + 18}px`;
 }
 const hideTooltip = () => { $("tooltip").hidden = true; };
+const short = (v) => (v === null ? "undefined" : v === 0 ? "0" : Math.abs(v) >= 1e4 || Math.abs(v) < 1e-3 ? v.toExponential(1) : String(+v.toPrecision(4)));
 
-const short = (v) => (v === 0 ? "0" : Math.abs(v) >= 1e4 || Math.abs(v) < 1e-3 ? v.toExponential(1) : String(+v.toPrecision(4)));
-const percent = (v) => `${Math.round(100 * v)}%`;
-
-// --- 1. the graph
-
-const nodes = [
-  { x: 45, y: 200, name: "start" }, { x: 180, y: 70, name: "1" }, { x: 170, y: 320, name: "2" },
-  { x: 305, y: 195, name: "3" }, { x: 430, y: 65, name: "4" }, { x: 435, y: 325, name: "5" },
-  { x: 555, y: 200, name: "end" },
-];
-const edges = [
-  [0, 1, 0.9], [0, 2, 0.95], [1, 3, 0.8], [2, 3, 0.7], [1, 4, 0.6], [2, 5, 0.9],
-  [3, 4, 0.9], [3, 5, 0.6], [4, 6, 0.9], [5, 6, 0.85], [3, 6, 0.5],
-].map(([from, to, chance], i) => ({ from, to, chance, name: "abcdefghijk"[i], on: true, use: 0 }));
-const lengthOf = (e) => Math.hypot(nodes[e.from].x - nodes[e.to].x, nodes[e.from].y - nodes[e.to].y) / 50;
-const algebra = () => document.querySelector("input[name=algebra]:checked").value;
-const temperature = () => 10 ** +$("temperature").value;
-
-const MEANING = {
-  count: {
-    label: () => "1", noun: "of the paths use it",
-    answer: (a) => (a === null ? "No paths" : a === 1 ? "1 path" : `${a} paths`),
-    text: "The usual + and ×, and every arrow is a 1. The gradient gives the fraction of the paths that use an arrow, which is how thick it is.",
-  },
-  shortest: {
-    label: (e) => lengthOf(e).toFixed(1), noun: "gradient",
-    answer: (a) => (a === null ? "There is no path" : `The shortest path has length ${a.toFixed(2)}`),
-    text: "+ means “take the smallest” and × means “add”. The gradient of the length is 1 for the arrows on the shortest path and 0 for the others. So it is the path!",
-  },
-  soft: {
-    label: (e) => lengthOf(e).toFixed(1), noun: "of the walks use it",
-    answer: (a) => (a === null ? "There is no path" : `The soft shortest length is ${a.toFixed(2)}`),
-    text: "+ is a smooth version of “take the smallest”. The gradient is the probability that you use an arrow, if longer paths are less likely. When it is cold you always take the shortest path, and when it is hot any path will do.",
-  },
-  likely: {
-    label: (e) => percent(e.chance), noun: "gradient (relative)",
-    answer: (a) => (a === null ? "There is no path" : `The safest path works ${(100 * a).toFixed(1)}% of the time`),
-    text: "+ means “take the largest” and × is the usual one. Each arrow has a chance to work, and a path needs all of its arrows. Length does not matter here, so dragging changes nothing.",
-  },
-  exists: {
-    label: () => "", noun: "",
-    answer: (a) => (a ? "Yes, there is a path" : "No, there is no path"),
-    text: "+ means “or” and × means “and”. Remove arrows until the answer changes. True and false have no gradient, so no arrow stands out.",
-  },
-  list: {
-    label: (e) => e.name, noun: "on some path",
-    answer: (a) => (a === "0" ? "There is no path" : a),
-    text: "Every arrow is a variable, and the program computes a polynomial. Each term is a path. This is the most general answer: put numbers in, and you get back all the other ones.",
-  },
-};
-
-const graph = $("graph");
-svg("title", {}, graph, "Drag the nodes, click on the arrows");
-edges.forEach((e) => {
-  const g = svg("g", { class: "edge", tabindex: 0, role: "button" }, graph);
-  e.el = { g, base: svg("path", { class: "base" }, g), use: svg("path", { class: "use" }, g), head: svg("path", { class: "head" }, g), hit: svg("path", { class: "hit" }, g) };
-  const toggle = () => { e.on = !e.on; drawGraph(); solve(algebra()); };
-  g.addEventListener("click", toggle);
-  g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } });
-  g.addEventListener("pointermove", (ev) => {
-    const { noun } = MEANING[algebra()];
-    const use = ["shortest", "likely"].includes(algebra()) ? e.use.toFixed(2) : percent(e.use);
-    showTooltip(`${nodes[e.from].name} → ${nodes[e.to].name}${e.on ? "" : " (removed)"}\nlength ${lengthOf(e).toFixed(2)}, works ${percent(e.chance)}${e.on && noun ? `\n${use} ${noun}` : ""}`, ev);
-  });
-  g.addEventListener("pointerleave", hideTooltip);
-});
-// labels go on top of all the arrows
-edges.forEach((e) => { const g = svg("g", { class: "edge" }, graph); g.style.pointerEvents = "none"; e.el.labelGroup = g; e.el.label = svg("text", {}, g); });
-
-const RADIUS = 19;
-nodes.forEach((n, i) => {
-  const terminal = i === 0 || i === nodes.length - 1;
-  n.el = svg("g", { class: terminal ? "node terminal" : "node", tabindex: 0, role: "button", "aria-label": `${n.name}, move with the arrow keys` }, graph);
-  svg("circle", { r: terminal ? 24 : RADIUS }, n.el);
-  svg("text", {}, n.el, n.name);
-  const move = (x, y) => { n.x = Math.max(28, Math.min(572, x)); n.y = Math.max(28, Math.min(362, y)); drawGraph(); solve(algebra()); };
-  n.el.addEventListener("pointerdown", (ev) => { n.el.setPointerCapture(ev.pointerId); hideTooltip(); });
-  n.el.addEventListener("pointermove", (ev) => {
-    if (!n.el.hasPointerCapture(ev.pointerId)) return;
-    const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(graph.getScreenCTM().inverse());
-    move(p.x, p.y);
-  });
-  n.el.addEventListener("keydown", (ev) => {
-    const d = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[ev.key];
-    if (d) { ev.preventDefault(); move(n.x + d[0], n.y + d[1]); }
-  });
-});
-
-function drawGraph() {
-  const { label } = MEANING[algebra()];
-  nodes.forEach((n) => n.el.setAttribute("transform", `translate(${n.x} ${n.y})`));
-  edges.forEach((e) => {
-    const a = nodes[e.from], b = nodes[e.to];
-    const d = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)), ux = (b.x - a.x) / d, uy = (b.y - a.y) / d;
-    const use = e.on ? Math.max(0, Math.min(1, e.use)) : 0;
-    const head = 11 + 7 * use, gap = (e.to === nodes.length - 1 ? 24 : RADIUS) + 3;
-    const tip = [b.x - ux * gap, b.y - uy * gap], back = [tip[0] - ux * head, tip[1] - uy * head];
-    const line = `M${a.x} ${a.y}L${back[0]} ${back[1]}`, w = head * 0.45;
-    e.el.base.setAttribute("d", line);
-    e.el.hit.setAttribute("d", line);
-    e.el.use.setAttribute("d", line);
-    e.el.use.setAttribute("stroke-width", use < 0.005 ? 0 : 1.5 + 7.5 * use);
-    e.el.head.setAttribute("d", `M${tip[0]} ${tip[1]}L${back[0] - uy * w} ${back[1] + ux * w}L${back[0] + uy * w} ${back[1] - ux * w}Z`);
-    e.el.head.setAttribute("class", use < 0.005 ? "head" : "head used");
-    e.el.g.setAttribute("class", e.on ? "edge" : "edge cut");
-    e.el.g.setAttribute("aria-label", `arrow from ${a.name} to ${b.name}, ${e.on ? "press to remove" : "removed, press to put back"}`);
-    e.el.labelGroup.setAttribute("class", e.on ? "edge" : "edge cut");
-    e.el.label.textContent = label(e);
-    // next to the arrow, on the upper side
-    const side = ux < 0 ? -1 : 1, away = 13 + 9 * Math.abs(uy);
-    e.el.label.setAttribute("x", a.x + (b.x - a.x) * 0.48 + side * uy * away);
-    e.el.label.setAttribute("y", a.y + (b.y - a.y) * 0.48 - side * ux * away);
-  });
-}
-
-const solve = latest(
-  (asked) => python("graph", {
-    n: nodes.length, start: 0, end: nodes.length - 1, algebra: asked, temperature: temperature(),
-    edges: edges.filter((e) => e.on).map((e) => ({ from: e.from, to: e.to, length: lengthOf(e), chance: e.chance, name: e.name })),
-  }).then((result) => ({ ...result, on: edges.filter((e) => e.on) })),
-  ({ answer, usage, on }, asked) => {
-    if (asked !== algebra()) return;  // the question changed in the meantime
-    edges.forEach((e) => { e.use = 0; });
-    if (usage) on.forEach((e, i) => { e.use = usage[i]; });
-    const meaning = MEANING[algebra()], text = meaning.answer(answer);
-    $("answer").textContent = text;
-    $("answer").className = algebra() === "list" && answer !== "0" ? "long" : "";
-    $("explanation").textContent = meaning.text;
-    drawGraph();
-    $("edge-table").replaceChildren(table(
-      ["Arrow", "Name", "Length", "Works", "Use"],
-      edges.map((e) => [`${nodes[e.from].name} → ${nodes[e.to].name}`, e.name, lengthOf(e).toFixed(2), percent(e.chance), !e.on ? "removed" : usage ? e.use.toFixed(2) : "none"]),
-    ));
-  },
-);
-
-function changeAlgebra() {
-  $("temperature-row").hidden = algebra() !== "soft";
-  $("temperature-value").textContent = temperature().toFixed(2);
-  $("explanation").textContent = MEANING[algebra()].text;
-  drawGraph();
-  solve(algebra());
-}
-$("algebra").addEventListener("change", changeAlgebra);
-$("temperature").addEventListener("input", changeAlgebra);
-
-// --- line plots
+// --- figures
 
 function ticks(lo, hi, n) {
   const raw = (hi - lo) / n, power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw);
+  const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw * (1 - 1e-9));
   const out = [];
-  for (let t = Math.ceil(lo / step) * step; t <= hi + 1e-9 * step; t += step) out.push(+t.toPrecision(12));
+  for (let t = Math.ceil(lo / step - 1e-9) * step; t <= hi + 1e-9 * step; t += step) out.push(+t.toPrecision(12) || 0);
   return out;
 }
 
-let clipId = 0;
-function linePlot(container, legend, { xs, series, yDomain, log = false, marker = null, xLabel }) {
-  const W = 560, H = 330, left = 48, right = 14, top = 10, bottom = 40;
-  const [x0, x1] = [xs[0], xs[xs.length - 1]];
-  const f = log ? Math.log10 : (v) => v;
-  const [y0, y1] = yDomain.map(f);
-  const px = (x) => left + ((x - x0) / (x1 - x0)) * (W - left - right);
-  const py = (y) => H - bottom - ((f(y) - y0) / (y1 - y0)) * (H - top - bottom);
-  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": series.map((s) => s.name).join(", ") });
+function verticalRange(lines, log) {
+  let values = lines.filter((l) => l.fit).flatMap((l) => l.ys).filter((v) => v !== null && (!log || v > 0));
+  if (!values.length) return [log ? 0.1 : -1, 1];
+  if (log) return [Math.min(...values) / 1.5, Math.max(...values) * 1.5];
+  // without the extremes, for functions such as 1 / x
+  values.sort((a, b) => a - b);
+  const at = (q) => values[Math.round(q * (values.length - 1))];
+  let lo = values[0], hi = values[values.length - 1];
+  const middle = at(0.95) - at(0.05);
+  if (hi - lo > 4 * middle && middle > 0) { lo = at(0.05) - 0.5 * middle; hi = at(0.95) + 0.5 * middle; }
+  if (hi - lo < 1e-9 * Math.max(1, Math.abs(hi))) { lo -= 1; hi += 1; }
+  const pad = 0.08 * (hi - lo);
+  return [lo - pad, hi + pad];
+}
 
-  const yTicks = log ? ticks(Math.ceil(y0), Math.floor(y1), 5).filter(Number.isInteger).map((t) => 10 ** t) : ticks(y0, y1, 5);
+let clipId = 0;
+function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
+  const W = 720, H = 340, left = 58, right = 14, top = 10, bottom = 44;
+  const x0 = xs[0], x1 = xs[xs.length - 1], f = log ? Math.log10 : (v) => v;
+  const range = verticalRange(lines, log), [y0, y1] = range.map(f);
+  const px = (x) => left + ((x - x0) / (x1 - x0)) * (W - left - right);
+  // far away points would only make the browser slow
+  const py = (y) => H - bottom - Math.max(-9, Math.min(9, (f(y) - y0) / (y1 - y0))) * (H - top - bottom);
+  const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${lines.map((l) => l.name).join(", ")}, by ${xLabel}` });
+
+  const decades = Math.max(1, Math.ceil((y1 - y0) / 6));
+  const yTicks = log
+    ? Array.from({ length: Math.floor(y1) - Math.ceil(y0) + 1 }, (_, i) => Math.ceil(y0) + i).filter((t) => t % decades === 0).map((t) => 10 ** t)
+    : ticks(y0, y1, 5);
   for (const t of yTicks) {
     svg("line", { x1: left, x2: W - right, y1: py(t), y2: py(t), class: !log && t === 0 ? "axis" : "grid" }, root);
-    svg("text", { x: left - 8, y: py(t), "text-anchor": "end", "dominant-baseline": "central" }, root, short(t));
+    svg("text", { x: left - 9, y: py(t), "text-anchor": "end", "dominant-baseline": "central" }, root, short(t));
   }
   for (const t of ticks(x0, x1, 6)) svg("text", { x: px(t), y: H - bottom + 18, "text-anchor": "middle" }, root, short(t));
-  svg("text", { x: (left + W - right) / 2, y: H - 4, "text-anchor": "middle" }, root, xLabel);
+  svg("text", { x: (left + W - right) / 2, y: H - 5, "text-anchor": "middle" }, root, xLabel);
 
   const clip = `clip-${++clipId}`;
   svg("rect", { x: left, y: top, width: W - left - right, height: H - top - bottom }, svg("clipPath", { id: clip }, root));
-  const lines = svg("g", { "clip-path": `url(#${clip})` }, root);
-  for (const s of series) {
+  const inside = svg("g", { "clip-path": `url(#${clip})` }, root);
+  if (band) {
+    const ok = xs.map((_, i) => i).filter((i) => band.low[i] !== null && band.high[i] !== null);
+    const point = (ys) => (i) => `${px(xs[i]).toFixed(1)} ${py(ys[i]).toFixed(1)}`;
+    if (ok.length) svg("path", { d: `M${[...ok.map(point(band.high)), ...ok.reverse().map(point(band.low))].join("L")}Z`, fill: `var(--series-${band.slot})`, class: "band" }, inside);
+  }
+  for (const l of lines) {
     let d = "", pen = "M";
-    s.ys.forEach((y, i) => {
+    l.ys.forEach((y, i) => {
       if (y === null || (log && y <= 0)) { pen = "M"; return; }
-      // far away points would only make the browser slow
-      const v = log ? y : Math.max(y0 - 10 * (y1 - y0), Math.min(y1 + 10 * (y1 - y0), y));
-      d += `${pen}${px(xs[i]).toFixed(1)} ${py(v).toFixed(1)}`;
+      d += `${pen}${px(xs[i]).toFixed(1)} ${py(y).toFixed(1)}`;
       pen = "L";
     });
-    svg("path", { d, stroke: `var(--series-${s.slot})` }, lines);
+    svg("path", { d, stroke: `var(--series-${l.slot})`, class: "curve" }, inside);
   }
-  if (marker && marker.y !== null && marker.y >= y0 && marker.y <= y1) {
-    svg("circle", { cx: px(marker.x), cy: py(marker.y), r: 6, fill: "var(--series-1)", class: "dot" }, root);
-  }
+  if (marker && marker.y !== null) svg("circle", { cx: px(marker.x), cy: py(marker.y), r: 7, fill: "var(--series-1)", class: "dot" }, inside);
 
   const cross = svg("line", { y1: top, y2: H - bottom, class: "cross", visibility: "hidden" }, root);
-  const hit = svg("rect", { x: left, y: top, width: W - left - right, height: H - top - bottom, fill: "transparent" }, root);
+  const movable = marker !== null && variable(xLabel).test(code.value);
+  const hit = svg("rect", { x: left, y: top, width: W - left - right, height: H - top - bottom, fill: "transparent", class: movable ? "hit movable" : "hit" }, root);
+  const at = (ev) => { const box = hit.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width)); };
   hit.addEventListener("pointermove", (ev) => {
-    const box = hit.getBoundingClientRect(), t = (ev.clientX - box.left) / box.width;
-    const i = Math.max(0, Math.min(xs.length - 1, Math.round(t * (xs.length - 1))));
+    if (dragging) return;
+    const i = Math.round(at(ev) * (xs.length - 1));
     cross.setAttribute("x1", px(xs[i])); cross.setAttribute("x2", px(xs[i])); cross.setAttribute("visibility", "visible");
-    showTooltip([`${xLabel} = ${short(xs[i])}`, ...series.map((s) => `${s.name}: ${s.ys[i] === null ? "undefined" : short(s.ys[i])}`)].join("\n"), ev);
+    showTooltip([`${xLabel} = ${short(xs[i])}`, ...lines.map((l) => `${l.name}: ${short(l.ys[i])}`), ...(band ? [`${band.name}: ${short(band.low[i])} to ${short(band.high[i])}`] : [])].join("\n"), ev);
   });
   hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTooltip(); });
-  container.replaceChildren(root);
-  legend.replaceChildren(...series.map((s) => {
-    const el = document.createElement("span");
-    el.textContent = s.name;
-    el.style.setProperty("--key", `var(--series-${s.slot})`);
-    return el;
-  }));
+
+  const key = (name, slot, className = "") => { const el = html("span", { textContent: name, className }); el.style.setProperty("--key", `var(--series-${slot})`); return el; };
+  const keys = [...lines.map((l) => key(l.name, l.slot)), ...(band ? [key(band.name, band.slot, "area")] : [])];
+  return { figure: html("figure", { className: "plot" }, html("div", { className: "legend" }, ...keys), root), movable: movable && { hit, at, x0, x1, name: xLabel } };
 }
 
-// --- 2. the function
+const pointTable = ({ xs, xLabel, lines }) => {
+  const every = Math.max(1, Math.round(xs.length / 40)), some = xs.map((_, i) => i).filter((i) => i % every === 0);
+  return table({ columns: [xLabel, ...lines.map((l) => l.name)], rows: some.map((i) => [short(xs[i]), ...lines.map((l) => short(l.ys[i]))]) });
+};
 
-const ask = latest(
-  (expression, x, order) => python("function", { expression, x, order }),
-  (r, expression, x, order) => {
-    $("function-error").hidden = true;
-    // fit the function and not its Taylor polynomial, which goes everywhere
-    const values = [...r.f, ...r.df].filter((v) => v !== null).sort((a, b) => a - b);
-    const at = (q) => values[Math.round(q * (values.length - 1))] ?? 0;
-    let [lo, hi] = [Math.min(at(0.03), 0), Math.max(at(0.97), 0)];
-    if (hi - lo < 1e-9) [lo, hi] = [lo - 1, hi + 1];
-    const pad = 0.12 * (hi - lo);
-    linePlot($("function-plot"), $("function-legend"), {
-      xs: r.xs, xLabel: "x", yDomain: [lo - pad, hi + pad], marker: { x, y: r.y },
-      series: [
-        { name: "f", ys: r.f, slot: 1 }, { name: "f′, the gradient", ys: r.df, slot: 2 },
-        { name: `Taylor polynomial of order ${order}`, ys: r.taylor, slot: 3 },
-      ],
-    });
-    $("function-table").tBodies[0].replaceChildren(...table(["", "", ""], r.rows).tBodies[0].rows);
-    $("jaxpr").textContent = r.jaxpr;
-  },
-  (e) => { $("function-error").textContent = `That did not work: ${e.message}`; $("function-error").hidden = false; },
-);
-function askFunction() {
-  $("x-value").textContent = (+$("x").value).toFixed(2);
-  $("order-value").textContent = $("order").value;
-  ask($("expression").value, +$("x").value, +$("order").value);
-}
-$("function-form").addEventListener("input", askFunction);
-$("function-form").addEventListener("submit", (e) => e.preventDefault());
-
-// --- 3. low rank
-
-function paint(canvas, values, n, scale) {
+function picture({ name, shape: [rows, columns], values }, scale) {
   // blue for negative, red for positive, and neutral at 0
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const middle = dark ? [56, 56, 56] : [239, 239, 239], low = [37, 125, 224], high = [236, 70, 71];
-  const context = canvas.getContext("2d"), image = context.createImageData(n, n);
+  const canvas = html("canvas", { width: columns, height: rows });
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", `${name}, ${rows} by ${columns} numbers`);
+  canvas.style.aspectRatio = `${columns} / ${Math.max(rows, columns / 20)}`;
+  const context = canvas.getContext("2d"), image = context.createImageData(columns, rows);
   values.forEach((v, i) => {
     const t = Math.min(1, Math.abs(v) / scale), end = v < 0 ? low : high;
     for (let c = 0; c < 3; c++) image.data[4 * i + c] = middle[c] + t * (end[c] - middle[c]);
-    image.data[4 * i + 3] = 255;
+    image.data[4 * i + 3] = v === null ? 0 : 255;
   });
   context.putImageData(image, 0, 0);
+  canvas.addEventListener("pointermove", (ev) => {
+    const box = canvas.getBoundingClientRect();
+    const i = Math.min(rows - 1, Math.floor(((ev.clientY - box.top) / box.height) * rows)), j = Math.min(columns - 1, Math.floor(((ev.clientX - box.left) / box.width) * columns));
+    if (i >= 0 && j >= 0) showTooltip(`${name}[${rows > 1 ? `${i}, ` : ""}${j}]\n${values[i * columns + j] === null ? "infinite or undefined" : short(values[i * columns + j])}`, ev);
+  });
+  canvas.addEventListener("pointerleave", hideTooltip);
+  return html("figure", { className: columns > 5 * rows ? "wide" : "" }, canvas, html("figcaption", { textContent: name }));
 }
 
-const showPicture = latest(
-  (program, rank) => python("lowrank_picture", { program, rank }),
-  (r, program, rank) => {
-    const scale = Math.max(...r.exact.map(Math.abs));
-    paint($("exact"), r.exact, r.n, scale);
-    paint($("approx"), r.approx, r.n, scale);
-    paint($("difference"), r.difference, r.n, scale);
-    $("approx-caption").textContent = `Rank ${rank}. Off by ${percent(r.error / r.norm)}, and certainly not by more than ${percent(r.bound / r.norm)}`;
-  },
-);
-const showErrors = latest(
-  (program) => python("lowrank_errors", { program }),
-  (r) => {
-    const positive = [...r.bound, ...r.error].filter((v) => v > 0);
-    linePlot($("lowrank-plot"), $("lowrank-legend"), {
-      xs: r.rank, xLabel: "rank", log: true, yDomain: [Math.min(...positive) / 1.5, Math.max(...positive) * 1.5],
-      series: [{ name: "error", ys: r.error, slot: 1 }, { name: "bound on the error", ys: r.bound, slot: 2 }],
+// The graph stays in the page while it is dragged, so it is drawn again in place.
+let graph = null;
+function drawGraph({ places, arrows }) {
+  const root = graph?.root ?? svg("svg", { viewBox: "0 0 640 380", class: "graph", role: "group", "aria-label": "The graph. To move a circle, drag it or edit places in the program" });
+  if (graph && graph.places.length !== places.length) graph = null;
+  if (!graph) {
+    // fit the places in the figure, once. otherwise the figure would move when you drag
+    const [xs, ys] = [0, 1].map((k) => places.map((p) => p[k])), [minX, minY] = [Math.min(...xs), Math.min(...ys)];
+    const scale = Math.min(560 / (Math.max(...xs) - minX || 1), 290 / (Math.max(...ys) - minY || 1));
+    graph = { root, scale, minX, minY, movable: PLACES.test(code.value) };
+  }
+  const { scale, minX, minY } = graph;
+  graph.places = places.map((p) => [...p]);
+  const at = places.map(([x, y]) => [40 + (x - minX) * scale, 340 - (y - minY) * scale]);
+  const last = places.length - 1, radius = (i) => (i === 0 || i === last ? 24 : 19);
+
+  graph.edges?.remove();
+  const edges = graph.edges = svg("g");
+  root.prepend(edges);
+  const labels = [];
+  for (const arrow of arrows) {
+    const [a, b] = [at[arrow.from], at[arrow.to]];
+    const d = Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1])), ux = (b[0] - a[0]) / d, uy = (b[1] - a[1]) / d;
+    const use = Math.max(0, Math.min(1, arrow.use ?? 0)), used = use >= 0.005;
+    const head = 11 + 7 * use, w = head * 0.45, gap = radius(arrow.to) + 3;
+    const tip = [b[0] - ux * gap, b[1] - uy * gap], back = [tip[0] - ux * head, tip[1] - uy * head];
+    const path = `M${a}L${back}`, g = svg("g", { class: "edge" }, edges);
+    svg("path", { d: path, class: "base" }, g);
+    if (used) svg("path", { d: path, class: "use", "stroke-width": 1.5 + 7.5 * use }, g);
+    svg("path", { d: `M${tip}L${back[0] - uy * w} ${back[1] + ux * w}L${back[0] + uy * w} ${back[1] - ux * w}Z`, class: used ? "head used" : "head" }, g);
+    const hit = svg("path", { d: path, class: "hit" }, g);
+    hit.addEventListener("pointermove", (ev) => { if (!dragging) showTooltip(`${arrow.from} → ${arrow.to}\nlength ${arrow.length.toFixed(2)}${arrow.use === null ? "" : `\ngradient ${arrow.use.toFixed(2)}`}`, ev); });
+    hit.addEventListener("pointerleave", hideTooltip);
+    // next to the arrow, on the upper side
+    const side = ux < 0 ? -1 : 1, away = 13 + 9 * Math.abs(uy);
+    labels.push([a[0] + (b[0] - a[0]) * 0.48 + side * uy * away, a[1] + (b[1] - a[1]) * 0.48 - side * ux * away, arrow.label]);
+  }
+  for (const [x, y, label] of labels) svg("text", { x, y, class: "label" }, edges, label);
+
+  graph.nodes ??= places.map((_, i) => {
+    const node = svg("g", { class: i === 0 || i === last ? "node terminal" : "node" }, root);
+    svg("circle", { r: radius(i) }, node);
+    svg("text", {}, node, i === 0 ? "start" : i === last ? "end" : String(i));
+    if (graph.movable) drag(node, (ev) => {
+      const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(root.getScreenCTM().inverse());
+      graph.places[i] = [(Math.max(28, Math.min(612, p.x)) - 40) / scale + minX, (340 - Math.max(28, Math.min(352, p.y))) / scale + minY];
+      node.setAttribute("transform", `translate(${40 + (graph.places[i][0] - minX) * scale} ${340 - (graph.places[i][1] - minY) * scale})`);
+      const text = graph.places.map((q) => `(${q.map((v) => +v.toFixed(1)).join(", ")})`);
+      const lines = [];
+      while (text.length) lines.push(text.splice(0, 4).join(", "));
+      rewrite(PLACES, `places = [${lines.join(",\n          ")}]`);
     });
-    $("lowrank-table").replaceChildren(table(["Rank", "Error", "Bound"], r.rank.map((k, i) => [k, short(r.error[i]), short(r.bound[i])])));
-  },
-);
-function changeRank() {
-  $("rank-value").textContent = $("rank").value;
-  showPicture($("program").value, +$("rank").value);
+    return node;
+  });
+  graph.nodes.forEach((node, i) => node.setAttribute("transform", `translate(${at[i]})`));
+  return root;
 }
-$("rank").addEventListener("input", changeRank);
-$("program").addEventListener("change", () => { changeRank(); showErrors($("program").value); });
-$("lowrank-form").addEventListener("submit", (e) => e.preventDefault());
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", changeRank);
 
-// --- 4. cells
+// --- the answer
 
-document.querySelectorAll(".cell").forEach((cell) => {
-  const [code, button, out] = [cell.querySelector("textarea"), cell.querySelector("button"), cell.querySelector("pre")];
-  const run = async () => {
-    if (button.disabled) return;
-    button.disabled = true;
-    button.textContent = "Running";
-    try { out.textContent = (await python("run", code.value)) || "(no output)"; } catch (e) { out.textContent = e.message; }
-    out.hidden = false;
-    button.disabled = false;
-    button.textContent = "Run";
-  };
-  button.addEventListener("click", run);
-  code.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); } });
-});
+function fail(message) {
+  $("answer").textContent = message;
+  $("answer").className = "error";
+}
 
-// These wait for python to start
-changeAlgebra();
-askFunction();
-changeRank();
-showErrors($("program").value);
+let plotDrag = null; // the figure that is being dragged stays the one that listens
+function show(r) {
+  $("call").textContent = r.call ?? "";
+  $("note").textContent = r.note ?? "";
+  $("listing").hidden = !r.code;
+  $("listing").textContent = r.code ?? "";
+  $("printed").hidden = !r.printed;
+  $("printed").querySelector("pre").textContent = r.printed ?? "";
+  if (r.error) fail(r.error); else {
+    $("answer").textContent = r.answer;
+    $("answer").className = r.answer.length > 60 ? "long" : "";
+  }
+
+  // An element that leaves the page can't be dragged anymore. So draw the graph again in its place.
+  if (dragging && r.graph && graph && $("figures").contains(graph.root)) { drawGraph(r.graph); return; }
+
+  const figures = [];
+  if (r.graph) figures.push(html("figure", {}, drawGraph(r.graph), html("figcaption", { textContent: graph.movable ? "Drag the circles, and see the program change." : "" })));
+  else graph = null;
+  const plots = (r.plots ?? []).map(linePlot);
+  plots.forEach(({ figure, movable }) => {
+    figures.push(figure);
+    if (movable) figure.append(html("figcaption", { textContent: `Drag in the figure to change ${movable.name}.` }));
+  });
+  if (r.pictures?.length) {
+    // the same colours mean the same numbers
+    const scale = Math.max(1e-300, ...r.pictures.flatMap((p) => p.values.map((v) => Math.abs(v ?? 0))));
+    figures.push(html("div", { className: "pictures" }, ...r.pictures.map((p) => picture(p, scale))));
+  }
+  if (dragging && plotDrag) { updateDragged(plots); return; }
+  $("figures").replaceChildren(...figures);
+  plots.forEach(({ movable }) => { if (movable) makeMovable(movable); });
+
+  const numbers = [];
+  if (r.table) numbers.push(table(r.table));
+  if (r.plots?.length) numbers.push(html("details", {}, html("summary", { textContent: "Show the numbers" }), html("div", {}, ...r.plots.map(pointTable))));
+  if (r.graph) numbers.push(html("details", {}, html("summary", { textContent: "Show the numbers" }), html("div", {}, table({
+    columns: ["Arrow", "Length", "Gradient"],
+    rows: r.graph.arrows.map((a) => [`${a.from} → ${a.to}`, a.length.toFixed(2), a.use === null ? "none" : a.use.toFixed(2)]),
+  }))));
+  $("numbers").replaceChildren(...numbers);
+}
+
+function makeMovable({ hit, at, x0, x1, name }) {
+  drag(hit, (ev) => {
+    plotDrag = hit;
+    rewrite(variable(name), `${name} = ${(x0 + at(ev) * (x1 - x0)).toFixed(2)}`);
+  });
+  hit.addEventListener("lostpointercapture", () => { plotDrag = null; });
+}
+
+// Replace everything except for the rectangle with the pointer
+function updateDragged(plots) {
+  const old = [...$("figures").querySelectorAll(".plot svg")];
+  plots.forEach(({ figure }, i) => {
+    if (!old[i]) return;
+    const root = figure.querySelector("svg"), mine = old[i].contains(plotDrag);
+    if (!mine) { old[i].replaceChildren(...root.childNodes); return; }
+    root.querySelector(".hit").remove();
+    [...old[i].childNodes].forEach((el) => { if (el !== plotDrag) el.remove(); });
+    plotDrag.before(...root.childNodes);
+  });
+}
+
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);
+startPython();
+$("example").dispatchEvent(new Event("change"));

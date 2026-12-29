@@ -4,109 +4,71 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>autodidax: one program, many meanings</title>
-<meta name="description" content="A small JAX in numpy, with some unusual interpreters. Runs in your browser.">
+<meta name="description" content="Write a function in Python, and choose an interpreter: gradients, Taylor series, low rank matrices, shortest paths. Runs in your browser.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='3.5' cy='8' r='2.5' fill='%23257de0'/><circle cx='12.5' cy='3.5' r='2.5' fill='%23257de0'/><circle cx='12.5' cy='12.5' r='2.5' fill='%23257de0'/><path d='M3.5 8 12.5 3.5M3.5 8l9 4.5' stroke='%23257de0' stroke-width='1.5'/></svg>">
 </head>
 <body>
 <header>
   <h1>One program, many meanings</h1>
-  <p class="lead">autodidax is a small version of JAX, written in numpy. JAX takes a program and gives it another meaning, such as its derivative. So what else can a program mean?</p>
-  <p id="status" role="status">Starting Python in your browser. This takes a few seconds, the first time.</p>
+  <p class="lead">JAX can give a program another meaning, such as its derivative. autodidax is a small JAX in numpy, with some more unusual ones. Write a function, and choose how to interpret it.</p>
 </header>
 
 <main>
-<section id="paths">
-  <h2>Change what + and × mean</h2>
-  <div class="paths-layout">
-    <div>
-      <pre class="program"><code>def paths(W, start, end, n):
-    x = end
-    for _ in range(n):
-        x = W @ x + end
-    return start @ x</code></pre>
-      <p>This is a few matrix products, where <code>W[i, j]</code> belongs to the arrow from <code>i</code> to <code>j</code>. It never changes. Only the algebra does.</p>
-      <fieldset id="algebra">
-        <legend>What do you want to know?</legend>
-        <label><input type="radio" name="algebra" value="count"> How many paths are there?</label>
-        <label><input type="radio" name="algebra" value="shortest" checked> What is the shortest path?</label>
-        <label><input type="radio" name="algebra" value="soft"> And if you don’t always take the shortest?</label>
-        <label><input type="radio" name="algebra" value="likely"> What is the safest path?</label>
-        <label><input type="radio" name="algebra" value="exists"> Is there a path at all?</label>
-        <label><input type="radio" name="algebra" value="list"> Which paths are there?</label>
-      </fieldset>
-      <div id="temperature-row" hidden>
-        <label for="temperature">Temperature <output id="temperature-value">1</output></label>
-        <input id="temperature" type="range" min="-1.3" max="1.3" step="0.02" value="0">
-      </div>
-    </div>
-    <div>
-      <svg id="graph" viewBox="0 0 600 390" role="group" aria-label="A graph with arrows from start to end"></svg>
-      <p class="hint">Drag the circles. Click on an arrow to remove it, or to put it back.</p>
-      <div class="answer" aria-live="polite">
-        <strong id="answer">…</strong>
-        <p id="explanation"></p>
-      </div>
-      <details><summary>Table of the arrows</summary><div id="edge-table"></div></details>
-    </div>
+<section id="program" aria-labelledby="program-title">
+  <div class="bar">
+    <h2 id="program-title">The program</h2>
+    <label class="example">Example <select id="example"><!-- examples --></select></label>
   </div>
+  <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code that defines f and its inputs"></textarea>
+  <p class="hint">Edit anything. <code>f</code> is the function, and the variables with the names of its parameters are the inputs. Use functions such as <code>sin</code> from <code>autodidax.core.primitives</code> inside of <code>f</code>, and not those of numpy.</p>
 </section>
 
-<section id="function">
-  <h2>Ask one function many questions</h2>
-  <form id="function-form">
-    <label class="expression">f(x) = <input id="expression" value="x * sin(x)" spellcheck="false" autocapitalize="off" autocomplete="off"></label>
-    <label>x <output id="x-value"></output><input id="x" type="range" min="-6" max="6" step="0.05" value="1.5"></label>
-    <label>Taylor order <output id="order-value"></output><input id="order" type="range" min="0" max="16" step="1" value="4"></label>
-  </form>
-  <p class="hint">You can use + − * / **, sin, cos, exp, log, min, where, &gt; and &lt;.</p>
-  <p id="function-error" class="error" role="alert" hidden></p>
-  <div class="function-layout">
-    <figure>
-      <div id="function-legend" class="legend"></div>
-      <div id="function-plot" class="plot"></div>
-    </figure>
-    <div>
-      <table id="function-table"><thead><tr><th>Interpreter</th><th>Question</th><th>Answer</th></tr></thead><tbody></tbody></table>
-      <details><summary>The program that they all interpret</summary><pre id="jaxpr"></pre></details>
-    </div>
-  </div>
-</section>
-
-<section id="lowrank">
-  <h2>Swap every matrix for a simpler one</h2>
-  <p>A matrix of rank k is a sum of k outer products. That is less to store and to multiply, but it is an approximation. This interpreter also keeps a bound on how far it is off, through every step of the program. The bound needs no knowledge of the exact answer. For <code>A</code> alone it is exactly the error, and for longer programs it is on the safe side.</p>
-  <form id="lowrank-form">
-    <label>Program
-      <select id="program"><option>A</option><option>A @ A.T</option><option selected>sin(3 * A)</option></select>
+<section id="meaning" aria-labelledby="meaning-title">
+  <h2 id="meaning-title">What does it mean?</h2>
+  <fieldset id="interpreters">
+    <legend class="visually-hidden">Interpreter</legend>
+    <label><input type="radio" name="interpreter" value="value"><span>Value</span></label>
+    <label><input type="radio" name="interpreter" value="gradient"><span>Gradient</span></label>
+    <label><input type="radio" name="interpreter" value="taylor"><span>Taylor series</span></label>
+    <label><input type="radio" name="interpreter" value="lowrank"><span>Low rank matrices</span></label>
+    <label><input type="radio" name="interpreter" value="semiring"><span>Another + and ×</span></label>
+    <label><input type="radio" name="interpreter" value="rounding"><span>Rounding error</span></label>
+    <label><input type="radio" name="interpreter" value="uncertainty"><span>Uncertain input</span></label>
+    <label><input type="radio" name="interpreter" value="ito"><span>Random walk</span></label>
+    <label><input type="radio" name="interpreter" value="units"><span>Units</span></label>
+    <label><input type="radio" name="interpreter" value="cost"><span>Cost</span></label>
+    <label><input type="radio" name="interpreter" value="degree"><span>Degree</span></label>
+    <label><input type="radio" name="interpreter" value="same"><span>Same as g?</span></label>
+    <label><input type="radio" name="interpreter" value="program"><span>Program</span></label>
+  </fieldset>
+  <div id="options">
+    <label data-for="taylor">Order <output></output><input id="order" type="range" min="0" max="16" step="1" value="4"></label>
+    <label data-for="lowrank">Rank <output></output><input id="rank" type="range" min="1" max="16" step="1" value="3"></label>
+    <label data-for="uncertainty">Standard deviation of the input <output></output><input id="noise" type="range" min="0.02" max="1" step="0.02" value="0.2"></label>
+    <label data-for="semiring">Algebra
+      <select id="algebra">
+        <option value="MIN_PLUS">(min, +) for shortest paths</option>
+        <option value="SOFTMIN">(soft min, +) with a temperature</option>
+        <option value="MAX_TIMES">(max, ×) for the most likely path</option>
+        <option value="REAL">(+, ×) as usual, to count paths</option>
+        <option value="BOOLEAN">(or, and) for whether there is a path</option>
+        <option value="POLYNOMIALS">Polynomials, to list all paths</option>
+      </select>
     </label>
-    <label>Rank <output id="rank-value"></output><input id="rank" type="range" min="1" max="16" step="1" value="5"></label>
-  </form>
-  <div class="lowrank-layout">
-    <figure><canvas id="exact" width="40" height="40" role="img" aria-label="The exact result"></canvas><figcaption>Exact</figcaption></figure>
-    <figure><canvas id="approx" width="40" height="40" role="img" aria-label="The low rank result"></canvas><figcaption id="approx-caption">Low rank</figcaption></figure>
-    <figure><canvas id="difference" width="40" height="40" role="img" aria-label="The difference"></canvas><figcaption>Difference</figcaption></figure>
-    <figure class="wide">
-      <div id="lowrank-legend" class="legend"></div>
-      <div id="lowrank-plot" class="plot"></div>
-    </figure>
+    <label data-for="semiring" data-algebra="SOFTMIN">Temperature <output></output><input id="temperature" type="range" min="-1.3" max="1.3" step="0.02" value="0"></label>
+    <label class="check"><input id="of-gradient" type="checkbox"> Apply it to <code>grad(f)</code> instead of <code>f</code></label>
   </div>
-  <details><summary>Table of the errors</summary><div id="lowrank-table"></div></details>
-</section>
 
-<section id="examples">
-  <h2>More to try</h2>
-  <p>You can edit all of these. Control + Enter runs them too.</p>
-  <div class="cells">
-<!-- cells -->
+  <div id="result" aria-busy="true">
+    <code id="call"></code>
+    <p id="answer" aria-live="polite">Starting Python in your browser. This takes a few seconds, the first time.</p>
+    <div id="figures"></div>
+    <p id="note"></p>
+    <pre id="listing" hidden></pre>
+    <div id="numbers"></div>
+    <details id="printed" hidden><summary>Printed by the program</summary><pre></pre></details>
   </div>
-</section>
-
-<section id="own">
-  <h2>Write your own interpreter</h2>
-  <p>A <em>tracer</em> stands in for a number, and carries whatever you want to know about it. A <em>trace</em> says what each operation does with that. Then run any program on tracers instead of numbers. This one measures how long a program takes, if everything that can happen at the same time does.</p>
-  <!-- own interpreter -->
-  <p>Interpreters can be nested: the last line measures a gradient, and <code>grad</code> knows nothing about depth.</p>
 </section>
 </main>
 
@@ -114,6 +76,7 @@
   <p>Based on <a href="https://docs.jax.dev/en/latest/autodidax.html">Autodidax: JAX core from scratch</a>. The code is on <a href="https://github.com/act65/autodidax">GitHub</a>.</p>
 </footer>
 <div id="tooltip" role="presentation" hidden></div>
+<script id="examples" type="application/json">/* examples */</script>
 <script type="module" src="main.js"></script>
 </body>
 </html>

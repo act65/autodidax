@@ -1,10 +1,8 @@
-"""The code on the site is real code. So run it."""
-import contextlib
+"""The playground on the site: every interpreter, on every example."""
 import importlib.util
-import io
-import itertools as it
 import json
 import pathlib
+import re
 import zipfile
 
 import numpy as np
@@ -18,93 +16,146 @@ def load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-demos, build = load("demos"), load("build")
+playground, build = load("playground"), load("build")
 
-def run(path):
-    with contextlib.redirect_stdout(io.StringIO()) as out:
-        exec(compile(path.read_text(), str(path), "exec"), {"__name__": "__main__"})
-    return out.getvalue()
+EXAMPLES = {e["title"]: e for e in build.examples()}
+OPTIONS = {"order": 4, "rank": 3, "noise": 0.3, "algebra": "MIN_PLUS", "temperature": 1.}
 
-EXPECTED = {
-    "1_taylor": "[1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233]",
-    "2_units": "force  -39.400000000000006 kg m s^-2",
-    "3_same": "f = g? True\nf = h? False",
-    "4_analysis": "x A x + x    is quadratic",
-    "5_jaxpr": "sin a",
-}
-
-@pytest.mark.parametrize("path", sorted((SITE / "cells").glob("*.py")), ids=lambda p: p.stem)
-def test_examples(path):
-    assert EXPECTED[path.stem] in run(path)
-
-def test_own_interpreter():
-    lines = run(SITE / "own_interpreter.py").splitlines()
-    assert [int(line.split()[-1]) for line in lines][:2] == [3, 2]
-
-# --- the graph
-
-EDGES = [dict(zip(("from", "to", "length", "chance", "name"), e)) for e in [
-    (0, 1, 1., .9, "a"), (0, 2, 2.5, .8, "b"), (1, 2, 1., .5, "c"), (1, 3, 4., .7, "d"), (2, 3, 1., .9, "e")]]
-PATHS = [("a", "d"), ("a", "c", "e"), ("b", "e")]
-
-def solve(algebra, edges=EDGES, **kwargs):
-    out = demos.graph(4, edges, 0, 3, algebra, **kwargs)
-    json.dumps(out)
+def interpret(code, interpreter, of_gradient=False, **options):
+    out = playground.interpret(EXAMPLES[code]["code"] if code in EXAMPLES else code, interpreter,
+                               {**OPTIONS, **options}, of_gradient)
+    json.dumps(out, allow_nan=False)
     return out
 
-def share(weights):
-    return [sum(w for w, path in zip(weights, PATHS) if e["name"] in path) / sum(weights) for e in EDGES]
+# The combinations that make no sense. The page explains why, in words.
+NOT_FOR = {
+    ("Paths in a graph", "gradient"), ("Paths in a graph", "taylor"), ("Paths in a graph", "rounding"), ("Paths in a graph", "ito"),
+    ("Paths in a graph", "uncertainty"),
+    ("Energy of a spring", "taylor"), ("Energy of a spring", "ito"),
+    ("Picture", "gradient"), ("Picture", "taylor"), ("Picture", "ito"),
+    *((title, "same") for title in EXAMPLES if title not in ("Polynomial", "Energy of a spring")),
+}
+
+@pytest.mark.parametrize("interpreter", playground.INTERPRETERS)
+@pytest.mark.parametrize("title", EXAMPLES)
+def test_everything_on_everything(title, interpreter):
+    out = interpret(title, interpreter)
+    if (title, interpreter) in NOT_FOR:
+        assert out["error"] and "Error" not in out["error"]
+    elif title == "Energy of a spring" and interpreter == "same":
+        assert "error" in out  # its g is a number
+    else:
+        assert "error" not in out, out["error"]
+        assert out["answer"] and out["note"] and out["call"]
+        for plot in out.get("plots", []):
+            for line in plot["lines"]: assert len(line["ys"]) == len(plot["xs"])
+
+@pytest.mark.parametrize("algebra", playground.ALGEBRAS)
+@pytest.mark.parametrize("title", EXAMPLES)
+def test_algebras(title, algebra):
+    out = interpret(title, "semiring", algebra=algebra)
+    # a network is not a polynomial
+    assert "error" not in out or title not in ("Paths in a graph", "Polynomial"), out
+
+def test_page_has_every_interpreter():
+    page = (SITE / "index.html").read_text()
+    assert set(re.findall(r'name="interpreter" value="(\w+)"', page)) == set(playground.INTERPRETERS)
+    assert set(re.findall(r'<option value="(\w+)"', page)) == set(playground.ALGEBRAS)
+    assert {e["interpreter"] for e in EXAMPLES.values()} <= set(playground.INTERPRETERS)
+
+# --- answers
+
+def test_answers():
+    assert interpret("Polynomial", "value")["answer"] == "11"
+    assert interpret("Polynomial", "gradient")["answer"] == "8"  # 3 + 2 + 3
+    assert interpret("Polynomial", "ito")["answer"] == "4 dt + 8 dW"  # (6 + 2) / 2
+    assert interpret("Polynomial", "degree")["answer"] == "f is a polynomial of degree 3"
+    assert interpret("Polynomial", "same")["answer"].startswith("Yes")
+    assert interpret(EXAMPLES["Polynomial"]["code"].replace("+ 3)", "+ 4)"), "same")["answer"].startswith("No")
+    assert interpret("Polynomial", "semiring", algebra="POLYNOMIALS")["answer"] == "6 + 3·x + x^2 + x^3"
+    assert interpret("Polynomial", "semiring")["answer"] == "2"  # min(3 x, 2 x, x + 3, 6)
+    assert interpret("Fibonacci", "taylor", order=8)["answer"] == "[1, 1, 2, 3, 5, 8, 13, 21, 34]"
+    assert interpret("Energy of a spring", "units")["answer"] == "68.8 kg m^2 s^-2"
+    assert interpret("Energy of a spring", "units", of_gradient=True)["answer"] == "39.4 kg m s^-2"
+    assert "don’t fit" in interpret("Neural network", "units")["answer"]
+
+def test_nested_in_grad():
+    """f' = 3 x^2 + 2 x + 3"""
+    assert interpret("Polynomial", "value", of_gradient=True)["answer"] == "8"
+    assert interpret("Polynomial", "taylor", of_gradient=True, order=2)["answer"] == "[8, 8, 3]"
+    assert interpret("Polynomial", "degree", of_gradient=True)["answer"] == "grad(f) is quadratic"
+
+def test_uncertainty_scales_with_the_slope():
+    band = interpret("def f(x): return 3 * x\nx = 1", "uncertainty", noise=0.5)["plots"][0]["band"]
+    np.testing.assert_allclose(np.subtract(band["high"], band["low"]) / 2, 1.5)
+
+def test_lowrank_bounds():
+    for title in ["Neural network", "Picture"]:
+        out = interpret(title, "lowrank")
+        error, bound = (line["ys"] for line in out["plots"][-1]["lines"])
+        assert len(error) > 10 and all(e <= b for e, b in zip(error, bound))
+    for rank in 2, 3:
+        plot = interpret("Neural network", "lowrank", rank=rank)["plots"][0]
+        (f, approx), band = plot["lines"], plot["band"]
+        assert all(l <= y <= h for l, y, h in zip(band["low"], f["ys"], band["high"]))
+        assert max(abs(a - b) for a, b in zip(f["ys"], approx["ys"])) > 1e-3
+    assert np.max(np.subtract(band["high"], band["low"])) < 1  # it is worth looking at
+
+GRAPH = """
+import numpy as np
+places = [(0, 0), (1, 0), (1, 1), (2, 0)]
+W = np.full((4, 4), np.inf)
+for i, j, w in ARROWS: W[i, j] = w
+def f(W): return W @ (W @ W + W) + W
+"""
+ARROWS = [(0, 1, 1.), (0, 2, 2.5), (1, 2, 1.), (1, 3, 4.), (2, 3, 1.)]
+PATHS = [("a", "d"), ("a", "c", "e"), ("b", "e")]
+LENGTHS = np.array([5., 3., 3.5])
+
+def solve(algebra, arrows=ARROWS, **options):
+    out = interpret(GRAPH.replace("ARROWS", repr(arrows)), "semiring", algebra=algebra, **options)
+    return out["answer"], [a["use"] for a in out["graph"]["arrows"]]
 
 def test_graph():
-    of = lambda key: [[e[key] for e in EDGES if e["name"] in path] for path in PATHS]
-    lengths, chances = list(map(sum, of("length"))), list(map(np.prod, of("chance")))
-    assert solve("count")["answer"] == 3
-    np.testing.assert_allclose(solve("count")["usage"], share([1, 1, 1]))
-    assert solve("shortest")["answer"] == min(lengths) == 3.
-    np.testing.assert_allclose(solve("shortest")["usage"], share([0, 1, 0]))
-    weights = np.exp(-np.array(lengths) / 0.7)
-    np.testing.assert_allclose(solve("soft", temperature=0.7)["usage"], share(weights))
-    assert np.isclose(solve("likely")["answer"], max(chances))
-    np.testing.assert_allclose(solve("likely")["usage"], share([0, 0, 1]))
-    assert solve("exists")["answer"] is True
-    assert solve("list")["answer"] == "a·d + b·e + a·c·e" and solve("list")["n_paths"] == 3
+    share = lambda weights: [sum(w for w, p in zip(weights, PATHS) if e in p) / sum(weights) for e in "abcde"]
+    assert solve("REAL")[0] == "3 paths"
+    np.testing.assert_allclose(solve("REAL")[1], share([1, 1, 1]))
+    assert solve("MIN_PLUS")[0] == "The shortest path has length 3.00"
+    np.testing.assert_allclose(solve("MIN_PLUS")[1], share([0, 1, 0]))
+    np.testing.assert_allclose(solve("SOFTMIN", temperature=0.7)[1], share(np.exp(-LENGTHS / 0.7)))
+    np.testing.assert_allclose(solve("MAX_TIMES")[1], share([0, 1, 0]))
+    assert solve("MAX_TIMES")[0] == "The safest path works 74% of the time"  # exp(-0.3)
+    assert solve("BOOLEAN")[0] == "Yes, there is a path"
+    assert solve("POLYNOMIALS")[0] == "a·d + b·e + a·c·e"
 
-@pytest.mark.parametrize("algebra", ["count", "shortest", "soft", "likely", "exists", "list"])
+@pytest.mark.parametrize("algebra", playground.ALGEBRAS)
 def test_graph_without_a_path(algebra):
-    out = solve(algebra, edges=EDGES[:1])
-    assert out["answer"] in (None, False, "0")
-
-# --- the function and the picture
-
-@pytest.mark.parametrize("expression", ["x * sin(x)", "exp(-x**2)", "log(x)", "1 / (1 + x**2)", "3 * x + 1", "min(x, 0) + 1", "2", "x"])
-def test_function(expression):
-    out = demos.function(expression, 0.5, 5)
-    json.dumps(out, allow_nan=False)
-    assert len(out["f"]) == len(out["df"]) == len(out["taylor"]) == len(out["xs"])
-    # the Taylor polynomial touches f at x
-    i = int(np.argmin(np.abs(np.array(out["xs"]) - 0.5)))
-    assert np.isclose(out["taylor"][i], out["f"][i])
+    assert solve(algebra, ARROWS[:3])[0] == "There is no path"
 
 def test_no_gradient_where_there_is_no_function():
-    out = demos.function("log(x)", 1., 3)
-    assert all((y is None) == (dy is None) == (x <= 0) for x, y, dy in zip(out["xs"], out["f"], out["df"]))
+    out = interpret("from autodidax.core.primitives import log\nf = lambda x: log(x)\nx = 1", "gradient")
+    (f, df), xs = out["plots"][0]["lines"], out["plots"][0]["xs"]
+    assert all((y is None) == (dy is None) == (x <= 0) for x, y, dy in zip(xs, f["ys"], df["ys"]))
 
-def test_function_has_no_builtins():
-    with pytest.raises(NameError):
-        demos.function("open('x')", 0., 1)
+# --- mistakes in the program
 
-@pytest.mark.parametrize("program", demos.PROGRAMS)
-def test_lowrank(program):
-    errors = demos.lowrank_errors(program)
-    assert all(e <= b + 1e-9 for e, b in zip(errors["error"], errors["bound"]))
-    assert errors["bound"][-1] < 0.2 * errors["bound"][0]
-    out = demos.lowrank_picture(program, 4)
-    json.dumps(out, allow_nan=False)
-    assert np.isclose(out["error"], errors["error"][3])
+@pytest.mark.parametrize("code, message", [
+    ("def f(x) return x", "SyntaxError on line 1"),
+    ("x = 1\n\ndef f(x):\n    return x + y", "NameError on line 4: name 'y'"),
+    ("x = 1", "define a function f"),
+    ("def f(x, y): return x\nx = 1", "Define y"),
+    ("def f(x): return x, x\nx = 1", "one number or array"),
+])
+def test_mistakes(code, message):
+    assert message in interpret(code, "value")["error"]
+
+def test_print():
+    assert interpret("print('hi')\ndef f(x): return x\nx = 1", "value")["printed"] == "hi\n"
 
 def test_build(tmp_path):
     out = build.build(tmp_path / "site")
     page = (out / "index.html").read_text()
-    assert page.count('class="cell"') == len(EXPECTED) + 1 and "<!-- cells" not in page
+    data = re.search(r'<script id="examples" type="application/json">(.*?)</script>', page, re.S)[1]
+    assert [e["title"] for e in json.loads(data)] == list(EXAMPLES)
     names = zipfile.ZipFile(out / "autodidax.zip").namelist()
     assert "autodidax/tools/vjp.py" in names and not any("tests" in n for n in names)

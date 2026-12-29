@@ -101,7 +101,7 @@ A page where you can play with the interpreters. It runs this package in the bro
     python site/build.py
     python -m http.server -d _site
 
-The examples are the files in `site/cells`, and `tests/test_site.py` runs them. To publish it on GitHub Pages: set
+The examples are the files in `site/examples`, and `tests/test_site.py` applies every interpreter to all of them. To publish it on GitHub Pages: set
 Settings > Pages > Source to "GitHub Actions", and run the `site` workflow by hand.
 
 questions;

@@ -3,6 +3,7 @@ Put the site together in _site/: python site/build.py
 To look at it: python -m http.server -d _site
 """
 import html
+import json
 import pathlib
 import shutil
 import zipfile
@@ -10,33 +11,26 @@ import zipfile
 SITE = pathlib.Path(__file__).parent
 PACKAGE = SITE.parent / "autodidax"
 
-def read_cell(path):
-    """The first line of an example is its title, and the second one its description."""
-    title, description, *code = path.read_text().splitlines()
-    assert title.startswith("# ") and description.startswith("# "), path
-    return title[2:], description[2:], "\n".join(code)
+def read_example(path):
+    """The first line is `# title | the interpreter to start with`"""
+    first, code = path.read_text().split("\n", 1)
+    title, interpreter = first.removeprefix("# ").split(" | ")
+    return {"title": title, "interpreter": interpreter, "code": code.rstrip()}
 
-def editor(code, label):
-    return (f'<div class="cell"><textarea spellcheck="false" autocapitalize="off" aria-label="{html.escape(label)}" '
-            f'rows="{len(code.splitlines())}">{html.escape(code)}</textarea>'
-            '<button class="run" type="button" disabled>Run</button><pre class="out" aria-live="polite" hidden></pre></div>')
+def examples():
+    return [read_example(path) for path in sorted((SITE / "examples").glob("*.py"))]
 
 def render():
-    cells = []
-    for path in sorted((SITE / "cells").glob("*.py")):
-        title, description, code = read_cell(path)
-        cells.append(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p>{editor(code, title)}</article>")
-    page = (SITE / "index.html").read_text()
-    own = (SITE / "own_interpreter.py").read_text().rstrip()
-    return page.replace("<!-- cells -->", "\n".join(cells)).replace(
-        "<!-- own interpreter -->", editor(own, "Your own interpreter"))
+    options = "".join(f'<option value="{i}">{html.escape(e["title"])}</option>' for i, e in enumerate(examples()))
+    data = json.dumps(examples()).replace("<", "\\u003c")
+    return (SITE / "index.html").read_text().replace("<!-- examples -->", options).replace("/* examples */", data)
 
 def build(out):
     out = pathlib.Path(out)
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     (out / "index.html").write_text(render())
-    for name in ["style.css", "main.js", "worker.js", "demos.py"]:
+    for name in ["style.css", "main.js", "worker.js", "playground.py"]:
         shutil.copy(SITE / name, out / name)
     with zipfile.ZipFile(out / "autodidax.zip", "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(PACKAGE.rglob("*.py")):
