@@ -1,4 +1,4 @@
-# Polynomial | same
+# Polynomial | same degree semiring value gradient taylor rounding uncertainty ito cost program
 def f(x):
     return x**3 + x**2 + 3 * x + 6
 

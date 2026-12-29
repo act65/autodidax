@@ -1,4 +1,4 @@
-# Neural network | taylor
+# Neural network | taylor value gradient lowrank rounding uncertainty ito cost program
 import numpy as np
 from autodidax.core.primitives import sin
 

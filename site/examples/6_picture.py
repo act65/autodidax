@@ -1,4 +1,4 @@
-# Picture | lowrank
+# Picture | lowrank value rounding uncertainty cost program
 import numpy as np
 from autodidax.core.primitives import sin
 

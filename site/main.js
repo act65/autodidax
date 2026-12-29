@@ -39,7 +39,7 @@ async function interpret(args) {
 
 // --- the question
 
-const chosen = () => document.querySelector("input[name=interpreter]:checked").value;
+const chosen = () => document.querySelector("input[name=interpreter]:checked")?.value;
 const temperature = () => +(10 ** +$("temperature").value).toFixed(2);
 
 function question() {
@@ -68,6 +68,7 @@ async function update() {
 }
 
 function showOptions() {
+  document.querySelectorAll("#explanations [data-for]").forEach((el) => { el.hidden = el.dataset.for !== chosen(); });
   document.querySelectorAll("#options [data-for]").forEach((el) => {
     el.hidden = el.dataset.for !== chosen() || (el.dataset.algebra && el.dataset.algebra !== $("algebra").value);
     const output = el.querySelector("output"), input = el.querySelector("input");
@@ -76,23 +77,52 @@ function showOptions() {
 }
 
 let typing;
-code.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(update, 400); });
-$("interpreters").addEventListener("change", update);
+code.addEventListener("input", () => { example.code = code.value; example.edited = true; showEdited(); clearTimeout(typing); typing = setTimeout(update, 400); });
 $("options").addEventListener("input", update);
-$("example").addEventListener("change", () => {
-  const example = examples[$("example").value];
-  code.value = example.code;
+
+// --- examples. Each one remembers how you changed it.
+
+let example = null;
+examples.forEach((e, i) => { e.original = e.code; e.edited = false; e.option = $("example").options[i]; });
+const labelOf = (interpreter) => document.querySelector(`input[value=${interpreter}] + span`).textContent;
+
+function openExample(next, message = "") {
+  example = next;
+  code.value = next.code;
   code.scrollTop = 0;
+  $("example").value = String(examples.indexOf(next));
   $("of-gradient").checked = false;
-  document.querySelector(`input[name=interpreter][value=${example.interpreter}]`).checked = true;
+  $("switched").textContent = message;
+  if (!next.suits.includes(chosen())) document.querySelector(`input[name=interpreter][value=${next.suits[0]}]`).checked = true;
+  showEdited();
   update();
+}
+function showEdited() {
+  example.option.textContent = example.title + (example.edited ? " (edited)" : "");
+  $("reset").hidden = example.code === example.original;
+}
+// preferably one that is about this interpreter
+const exampleFor = (interpreter) => examples.find((e) => e.suits[0] === interpreter) ?? examples.find((e) => e.suits.includes(interpreter));
+const openExampleFor = (interpreter) => {
+  const next = exampleFor(interpreter);
+  openExample(next, `Opened “${next.title}”, which suits “${labelOf(interpreter)}”.`);
+};
+
+$("example").addEventListener("change", () => openExample(examples[$("example").value]));
+$("interpreters").addEventListener("change", () => {
+  // never replace a program that somebody wrote
+  if (!example.edited && !example.suits.includes(chosen())) openExampleFor(chosen());
+  else { $("switched").textContent = ""; update(); }
 });
+$("suggestion").addEventListener("click", () => openExampleFor(chosen()));
+$("reset").addEventListener("click", () => { example.code = example.original; example.edited = false; openExample(example); });
 
 // Moving something in a figure changes the numbers in the program.
 let dragging = false;
 function rewrite(pattern, text) {
   if (!pattern.test(code.value)) return false;
-  code.value = code.value.replace(pattern, () => text);
+  example.code = code.value = code.value.replace(pattern, () => text);
+  showEdited();
   update();
   return true;
 }
@@ -326,6 +356,8 @@ function show(r) {
   $("note").textContent = r.note ?? "";
   $("listing").hidden = !r.code;
   $("listing").textContent = r.code ?? "";
+  $("suggestion").hidden = !(r.error || r.poor) || example === exampleFor(chosen());
+  $("suggestion").textContent = `Open an example for “${labelOf(chosen())}”`;
   $("printed").hidden = !r.printed;
   $("printed").querySelector("pre").textContent = r.printed ?? "";
   if (r.error) fail(r.error); else {
@@ -361,6 +393,8 @@ function show(r) {
     rows: r.graph.arrows.map((a) => [`${a.from} → ${a.to}`, a.length.toFixed(2), a.use === null ? "none" : a.use.toFixed(2)]),
   }))));
   $("numbers").replaceChildren(...numbers);
+  $("steps").hidden = !r.steps;
+  if (r.steps) $("steps-table").replaceChildren(table(r.steps), html("p", { className: "hint", textContent: r.steps.caption }));
 }
 
 function makeMovable({ hit, at, x0, x1, name }) {
@@ -386,4 +420,4 @@ function updateDragged(plots) {
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);
 startPython();
-$("example").dispatchEvent(new Event("change"));
+openExample(examples[0]);

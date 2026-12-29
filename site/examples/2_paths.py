@@ -1,4 +1,4 @@
-# Paths in a graph | semiring
+# Paths in a graph | semiring cost program
 import numpy as np
 
 places = [(0, 2), (2.7, 4.6), (2.5, 0), (5.2, 2.2),

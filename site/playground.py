@@ -12,18 +12,21 @@ import traceback
 import numpy as np
 
 import autodidax.utils
+from autodidax.core.primitives import bind
+from autodidax.interpreters.flops import count_flops
 from autodidax.interpreters.ito import ito_diff
 from autodidax.tools.analysis import degree, flops_by_primitive
 from autodidax.tools.error import err
 from autodidax.tools.jaxprog import make_jaxpr
 from autodidax.tools.lowrank import lowrank
 from autodidax.tools.semiring import (
-    BOOLEAN, MAX_TIMES, MIN_PLUS, POLYNOMIALS, REAL, SOFTMIN, same_polynomial, semiring, variables)
+    BOOLEAN, INTEGERS_MOD, MAX_TIMES, MIN_PLUS, POLYNOMIALS, REAL, SOFTMIN, same_polynomial, semiring, variables)
 from autodidax.tools.taylor import taylor
 from autodidax.tools.units import Quantity, UnitError, m, units
 from autodidax.tools.variance import var
 from autodidax.tools.vjp import grad, vjp
 from autodidax.tools.vmap import vmap
+from autodidax.utils.prog import Jaxpr, Lit, eval_jaxpr
 from autodidax.utils.tree import tree_flatten
 
 class Unsuitable(Exception):
@@ -41,7 +44,11 @@ class Program:
             raise Unsuitable(f"f needs example inputs. Define {', '.join(missing) or 'a parameter'}, for example {(missing or ['x'])[0]} = 1.0")
         # numbers are floats, so that x = 1 can be differentiated
         self.args = tuple(self.number(self.scope[name]) for name in self.names)
-        self.f, self.label = (grad(f), "grad(f)") if of_gradient else (f, "f")
+        self.f, self.label = f, "f"
+        if of_gradient:
+            if self.evaluate().shape != ():
+                raise Unsuitable("grad(f) needs a function f that returns one number. This returns an array.")
+            self.f, self.label = grad(f), "grad(f)"
 
     @staticmethod
     def number(x):
@@ -65,7 +72,10 @@ class Program:
         return np.linspace(-width, width, n)
 
     def curve(self, f=None, n=81):
-        return np.broadcast_to(vmap(f or self.f)(self.axis(n)), (n,))
+        f, xs = f or self.f, self.axis(n)
+        try: return np.broadcast_to(vmap(f)(xs), (n,))
+        # e.g. `if x > 0` needs one number at a time
+        except Exception: return np.array([float(f(x)) for x in xs])
 
     @property
     def is_graph(self):
@@ -99,12 +109,141 @@ def plot(P, xs, *lines, y=None, **kwargs):
     marker = None if y is None else {"x": float(P.args[0]), "y": finite(y)[0]}
     return {"xs": finite(xs), "xLabel": P.names[0], "lines": list(lines), "marker": marker, **kwargs}
 
+# --- step by step
+
+class Steps:
+    """
+    What an interpreter carries through the program. No interpreter needs to know about this:
+    it is applied to another program, that returns the results of all of its operations.
+    """
+    def __init__(self, P):
+        self.P = P
+        self.jaxpr, consts, _ = make_jaxpr(P.f, *P.args)
+        self.consts = consts
+        self.names = dict(zip(self.jaxpr.in_binders[len(consts):], P.names))
+        for v, c in zip(self.jaxpr.in_binders, consts):
+            # a constant is called what it is called in the program
+            self.names[v] = next((name for name, x in P.scope.items() if x is c), number(c) if np.shape(c) == () else "(constant)")
+        letters = [c for c in "abcdefghijklmnopqrstuvwxyz" if c not in P.scope and c not in P.names]
+        self.eqns, self.labels = [], []
+        for eqn in self.jaxpr.eqns:
+            out, = eqn.out_binders
+            if eqn.primitive.name == "broadcast":  # makes copies. that is only distracting
+                self.names[out] = self.name(eqn.inputs[0])
+                continue
+            i = len(self.eqns)
+            self.names[out] = letters[i] if i < len(letters) else f"v{i}"
+            self.eqns.append(eqn)
+            self.labels.append(f"{self.names[out]} = {self.write(eqn)}")
+        self.f = self.until(len(self.eqns))
+
+    def until(self, n):
+        """The program up to operation n, that returns all of the results so far"""
+        eqns = self.jaxpr.eqns
+        if n < len(self.eqns): eqns = eqns[:next(i for i, eqn in enumerate(eqns) if eqn is self.eqns[n])]
+        jaxpr = Jaxpr(self.jaxpr.in_binders, eqns, [eqn.out_binders[0] for eqn in self.eqns[:n]])
+        return lambda *args: eval_jaxpr(jaxpr, [*self.consts, *args])
+
+    def name(self, x):
+        if not isinstance(x, Lit): return self.names[x]
+        return number(x.val) if np.shape(x.val) == () else "(constant)"
+
+    def write(self, eqn):
+        symbols = {"add": "+", "mul": "*", "div": "/", "matmul": "@", "pow": "**", "greater": ">", "less": "<"}
+        name, inputs = eqn.primitive.name, list(map(self.name, eqn.inputs))
+        if name in symbols: return f" {symbols[name]} ".join(inputs)
+        return f"-{inputs[0]}" if name == "neg" else f"{name}({', '.join(inputs)})"
+
+    def one(self, x):
+        """One number to show, for an array"""
+        x = np.asarray(x)
+        if self.P.is_graph and x.shape == self.P.args[0].shape: return x[0, -1]
+        return x.ravel()[0]
+
+    def table(self, column, shown):
+        rows = [[label, *(s if isinstance(s, tuple) else (s,))] for label, s in zip(self.labels, shown)]
+        if len(rows) > 24: rows = [*rows[:12], ["…"] + ["…"] * (len(rows[0]) - 1), *rows[-11:]]
+        arrays = any(eqn.out_binders[0].aval.shape for eqn in self.eqns)
+        caption = "" if not arrays else "Of each matrix, this is the entry from start to end." if self.P.is_graph else "Of each array, this is the first number."
+        columns = ["Operation", *(column if isinstance(column, tuple) else (column,))]
+        return {"columns": columns, "rows": rows, "caption": caption} if rows else None
+
+    def gradients(self):
+        """of the output, for each step: add a zero to the result, and take the gradient for that"""
+        def f(zeros):
+            env = dict(zip(self.jaxpr.in_binders, [*self.consts, *self.P.args]))
+            for eqn in self.jaxpr.eqns:
+                read = [x.val if isinstance(x, Lit) else env[x] for x in eqn.inputs]
+                out, = bind(eqn.primitive, *read, **eqn.params)
+                i = index.get(eqn.out_binders[0])
+                env[eqn.out_binders[0]] = out if i is None else out + zeros[i]
+            out, = self.jaxpr.outs
+            return out.val if isinstance(out, Lit) else env[out]
+        steps = [eqn.out_binders[0] for eqn in self.eqns if np.issubdtype(eqn.out_binders[0].aval.dtype, np.floating)]
+        index = {v: i for i, v in enumerate(steps)}
+        gs = grad(f)([np.zeros(v.aval.shape) for v in steps])
+        return [gs[index[v]] if v in index else 0. for v in (eqn.out_binders[0] for eqn in self.eqns)]
+
+def plus_minus(x, width): return f"{number(x)} ± {float(width):.1e}"
+
+def step_value(P, S, o): return S.table("Value", [describe(S.one(y)) for y in S.f(*P.args)])
+
+def step_gradient(P, S, o):
+    return S.table(("Value", "Gradient"), [(describe(S.one(y)), describe(S.one(g))) for y, g in zip(S.f(*P.args), S.gradients())])
+
+def step_taylor(P, S, o):
+    return S.table("Coefficients", ["[" + ", ".join(f"{float(S.one(c)):.4g}" for c in cs) + "]" for cs in taylor(S.f, int(o["order"]))(P.args[0])])
+
+def step_lowrank(P, S, o):
+    def show(a):
+        error = "exact" if a.error == 0 else f"error at most {a.error:.2g}"
+        return f"rank {a.rank}, {error}" if a.rank is not None else error
+    return {**S.table("Approximation", list(map(show, lowrank(S.f, int(o["rank"]))(*P.args)))), "caption": ""}
+
+def step_rounding(P, S, o):
+    ys, bounds = err(S.f)(*P.args)
+    return S.table("Value and bound", [plus_minus(S.one(y), (float(S.one(hi)) - float(S.one(lo))) / 2) for y, (lo, hi) in zip(ys, bounds)])
+
+def step_uncertainty(P, S, o):
+    ys, vs = var(lambda args: S.f(*args))(P.args, tuple(np.full(np.shape(x), float(o["noise"]) ** 2) for x in P.args))
+    return S.table("Value and standard deviation", [f"{number(S.one(y))} ± {float(np.sqrt(S.one(v))):.3g}" for y, v in zip(ys, vs)])
+
+def step_ito(P, S, o):
+    outs = [ito_diff(lambda x: S.f(x)[i], (P.args[0],), (0., 1.)) for i in range(len(S.eqns))]
+    return S.table(("Value", "Drift", "Diffusion"), [tuple(describe(S.one(v)) for v in (p.val, p.drift, p.diffusion)) for p in outs])
+
+def step_units(P, S, o):
+    given = P.scope.get("units", {})
+    args, shown = [Quantity(x, given.get(n, m)) for n, x in zip(P.names, P.args)], []
+    for i in range(len(S.eqns)):
+        try: shown.append(str(units(S.until(i + 1))(*args)[i].unit))
+        except UnitError as e:
+            shown.append(f"stops here: {str(e).split(': ')[-1]}")
+            break
+    return S.table("Unit", shown)
+
+def step_cost(P, S, o):
+    counts = [sum(count_flops(Jaxpr([], [eqn], [])).values()) for eqn in S.eqns]
+    return {**S.table("Operations", [f"{c:,}" for c in counts]), "caption": ""}
+
+def step_degree(P, S, o): return {**S.table("Degree", list(map(str, degree(S.f)(*P.args)))), "caption": ""}
+
+def step_semiring(P, S, o):
+    elements = [arrows(P, o["algebra"])[0]] if P.is_graph else name_inputs(P) if o["algebra"] == "POLYNOMIALS" else P.args
+    def show(y):
+        text = describe(S.one(y))
+        return text if len(text) < 90 else text[:88] + "…"
+    return S.table(f"Value in {o['algebra']}", list(map(show, semiring(S.f, ALGEBRAS[o["algebra"]][0](o))(*elements))))
+
+STEPS = {"value": step_value, "gradient": step_gradient, "taylor": step_taylor, "lowrank": step_lowrank, "semiring": step_semiring,
+         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "units": step_units, "cost": step_cost, "degree": step_degree}
+
 # --- interpreters: (program, options) -> a dictionary, that main.js knows how to show
 
 def value(P, o):
     y = P.evaluate()
     out = {"call": f"{P.label}({P.inputs})", "answer": describe(y), "pictures": pictures(output=y),
-           "note": "The usual meaning: every operation is computed with numpy."}
+           "note": "This is the usual meaning of a program."}
     if P.one_number and y.shape == ():
         out["plots"] = [plot(P, P.axis(241), line(P.label, P.curve(n=241), 1), y=y)]
     return out
@@ -112,7 +251,7 @@ def value(P, o):
 def program(P, o):
     return {"call": f"make_jaxpr({P.label}, {P.inputs})", "code": repr(make_jaxpr(P.f, *P.args)[0]),
             "answer": f"{P.label} in primitive operations",
-            "note": "This interpreter computes nothing. It writes down what the program does, which is what a compiler needs."}
+            "note": "Each line is one operation, with the type and shape of its result."}
 
 def gradient(P, o):
     y = P.evaluate()
@@ -121,7 +260,7 @@ def gradient(P, o):
     gs = pull(np.ones(()))
     out = {"call": f"grad({P.label})({P.inputs})" if len(gs) == 1 else f"vjp({P.label}, {P.inputs})[1](1.0)",
            "answer": describe(gs[0]) if len(gs) == 1 else ", ".join(map(describe, gs)),
-           "note": "How much the output changes, per change of each input. It walks through the program backwards, once, for any number of inputs."}
+           "note": "How much the output changes, per change of each input."}
     if P.one_number:
         ys, dys = P.curve(n=241), P.curve(grad(P.f), n=241)
         # 1 / x is not the gradient of log(x) for x < 0, where there is no log(x)
@@ -140,7 +279,7 @@ def taylor_series(P, o):
     coeffs = [float(c) for c in taylor(P.f, order)(P.args[0])]
     polynomial = sum(c * (xs - x) ** k for k, c in enumerate(coeffs))
     return {"call": f"taylor({P.label}, {order})({P.inputs})", "answer": "[" + ", ".join(number(c) for c in coeffs) + "]",
-            "note": f"The coefficients of a polynomial that is like {P.label} close to {P.names[0]}. Each number in the program became a list of coefficients.",
+            "note": f"The coefficients of a polynomial that is like {P.label} close to {P.names[0]}.",
             "plots": [plot(P, xs, line(P.label, P.curve(n=241), 1), line(f"polynomial of order {order}", polynomial, 2, fit=False), y=y)]}
 
 def rounding(P, o):
@@ -148,7 +287,7 @@ def rounding(P, o):
     width = (np.asarray(upper, float) - np.asarray(lower, float)) / 2
     if not np.all(np.isfinite(width)): raise Unsuitable("There is no bound on the error here. Something is infinite or undefined.")
     out = {"call": f"err({P.label})({P.inputs})", "answer": f"{describe(y)} ± {np.max(width):.1e}",
-           "note": "Computers round every number. This keeps a lower and an upper bound on the exact answer, all through the program.",
+           "note": "Computers round every number. The exact answer is certainly within these bounds.",
            "pictures": pictures(output=y, uncertainty=width)}
     if P.one_number and width.shape == ():
         xs = P.axis(81)
@@ -182,7 +321,7 @@ def random_walk(P, o):
     drift, diffusion = (np.asarray(v, float) for v in (out.drift, out.diffusion))
     result = {"call": f"ito_diff({P.label}, ({P.inputs},), (0.0, 1.0))",
               "answer": f"{describe(drift)} dt + {describe(diffusion)} dW",
-              "note": f"If {P.names[0]} moves at random (Brownian motion), then {P.label} moves at random too, but it also drifts: up where it curves up, and down where it curves down. This is Itô’s lemma."}
+              "note": f"If {P.names[0]} moves at random (Brownian motion), then {P.label} moves at random too. But it also drifts: up where it curves up, and down where it curves down."}
     if drift.shape == ():
         drifts = lambda x: ito_diff(P.f, (x,), (0., 1.)).drift
         result["plots"] = [plot(P, P.axis(81), line(P.label, P.curve(), 1), line("drift", P.curve(drifts), 2), y=out.val)]
@@ -192,7 +331,7 @@ def check_units(P, o):
     given = P.scope.get("units", {})
     if not isinstance(given, dict): raise Unsuitable('units needs to be a dictionary, for example units = {"x": m}')
     chosen = {name: given.get(name, m) for name in P.names}
-    note = "Every number carries its unit. Adding metres to seconds is an error, and so is the sine of a metre."
+    note = "The unit of the answer follows from the units of the inputs."
     if not given:
         note += f' You did not say what the units are, so {P.inputs} is in metres. To change that, add: from autodidax.tools.units import m, kg, s and units = {{"{P.names[0]}": s}}'
     out = {"call": f"units({P.label})({', '.join(f'{n} * ({u})' for n, u in chosen.items())})", "note": note}
@@ -200,7 +339,7 @@ def check_units(P, o):
         y = units(P.f)(*(Quantity(x, u) for x, u in zip(P.args, chosen.values())))
         return {**out, "answer": f"{describe(y.value)} {y.unit}"}
     except UnitError as e:
-        return {**out, "answer": f"The units don’t fit. {e}"}
+        return {**out, "answer": f"The units don’t fit. {e}", "poor": True}
 
 def cost(P, o):
     counts = {P.label: flops_by_primitive(P.f)(*P.args)}
@@ -219,15 +358,15 @@ def cost(P, o):
 def polynomial_degree(P, o):
     d = tree_flatten(degree(P.f)(*P.args))[0]
     return {"call": f"degree({P.label})({P.inputs})", "answer": f"{P.label} is {str(d[0]).replace('polynomial of', 'a polynomial of')}",
-            "note": f"As a polynomial in {P.inputs}. It adds degrees where the program multiplies, and takes the largest where it adds."}
+            "note": f"As a polynomial in {P.inputs}."}
 
 def low_rank(P, o):
     rank, exact = int(o["rank"]), P.evaluate()
     out = lowrank(P.f, rank)(*P.args)
     result = {"call": f"lowrank({P.label}, {rank})({P.inputs})", "answer": describe(out.value),
-              "note": "Every matrix is replaced by the best one of a low rank, which is cheaper to store and to multiply. The bound on the error is computed along the way, without the exact answer."}
+              "note": "Every matrix is replaced by one of a low rank. The bound is computed without knowing the exact answer."}
     if not np.isfinite(out.error):
-        return {**result, "answer": f"{describe(out.value)}, and there is no bound on the error"}
+        return {**result, "answer": f"{describe(out.value)}, and there is no bound on the error", "poor": True}
     norm = np.linalg.norm(np.ravel(exact)) or 1.
     errors, bounds = [], []
     for k in range(1, 33):
@@ -236,7 +375,7 @@ def low_rank(P, o):
         bounds.append(approx.error)
         if bounds[-1] < 1e-9 * norm: break
     if len(bounds) == 1:
-        return {**result, "note": "There is no matrix of a higher rank in this program, so nothing changes."}
+        return {**result, "note": "There is no matrix of a higher rank in this program, so nothing changes.", "poor": True}
     error = float(np.linalg.norm(np.ravel(exact - out.value)))
     result["answer"] = f"Off by {error:.2g}, and certainly not by more than {out.error:.2g}"
     # without the last one if that is exact, because there is no 0 on a logarithmic axis
@@ -265,6 +404,11 @@ ALGEBRAS = {
     "POLYNOMIALS": (lambda o: POLYNOMIALS, "Every input is a variable, and the program adds and multiplies polynomials."),
 }
 
+def name_inputs(P):
+    """e.g. x, or x0, x1 and x2"""
+    named = lambda n, x: variables(np.array([n + "".join(map(str, i)) for i in np.ndindex(x.shape)]).reshape(x.shape))
+    return list(map(named, P.names, P.args))
+
 def other_algebra(P, o):
     name = o["algebra"]
     make, note = ALGEBRAS[name]
@@ -275,26 +419,24 @@ def other_algebra(P, o):
     if P.is_graph: return {**out, **paths(P, name, R, zero, note)}
 
     if name == "POLYNOMIALS":
-        named = lambda n, x: variables(np.array([n + "".join(map(str, i)) for i in np.ndindex(x.shape)]).reshape(x.shape))
-        y = np.asarray(semiring(P.f, R)(*map(named, P.names, P.args)))
+        y = np.asarray(semiring(P.f, R)(*name_inputs(P)))
         if y.size > 6: raise Unsuitable("That is too many polynomials to show.")
         return {**out, "answer": repr(y[()]) if y.shape == () else "; ".join(map(repr, y.ravel())), "note": note + " So this multiplies out the brackets."}
     y = np.asarray(semiring(P.f, R)(*P.args))
     if y.dtype != bool and np.any(np.isnan(y)):
-        return {**out, "answer": "Undefined", "note": note + " Subtraction, exp and sin don’t always mean something in there. Try the polynomial or the graph."}
+        return {**out, "answer": "Undefined", "note": note + " Subtraction, exp and sin don’t always mean something in there. ", "poor": True}
     out.update(answer=describe(y), note=note, pictures=[] if y.dtype == bool else pictures(output=y))
     if P.one_number and y.shape == () and y.dtype != bool:
         out["plots"] = [plot(P, P.axis(241), line(f"{P.label} in {R.name}", P.curve(semiring(P.f, R), n=241), 1), y=y)]
     return out
 
-def paths(P, name, R, zero, note):
-    """from the first place to the last one"""
+def arrows(P, name):
+    """what the arrows are, in this algebra: the matrix, a list of (from, to), their lengths and their labels"""
     W = P.args[0]
     n, there = len(W), np.isfinite(W)
     edges = [(int(i), int(j)) for i, j in zip(*np.nonzero(there))]
     if len(edges) > 60: raise Unsuitable("That is too many arrows to draw.")
     lengths = [float(W[e]) for e in edges]
-    # what the arrows are, in this algebra
     if name == "POLYNOMIALS":
         names = np.full((n, n), "", object)
         for e, letter in zip(edges, letters(edges)): names[e] = letter
@@ -303,8 +445,12 @@ def paths(P, name, R, zero, note):
     elif name == "MAX_TIMES": elements, labels = np.exp(-W / 10), [f"{100 * np.exp(-l / 10):.0f}%" for l in lengths]
     elif name == "REAL": elements, labels = there.astype(float), ["1"] * len(edges)
     else: elements, labels = there, [""] * len(edges)
+    return elements, edges, lengths, labels
 
-    use = None
+def paths(P, name, R, zero, note):
+    """from the first place to the last one"""
+    elements, edges, lengths, labels = arrows(P, name)
+    n, use = len(elements), None
     if name in ("BOOLEAN", "POLYNOMIALS"):
         out = np.asarray(semiring(P.f, R)(elements))
     else:
@@ -332,6 +478,14 @@ def paths(P, name, R, zero, note):
         "arrows": [{"from": i, "to": j, "label": l, "length": d, "use": u}
                    for (i, j), l, d, u in zip(edges, labels, lengths, use or [None] * len(edges))]}}
 
+def at_random_point(P, g, p=2**31 - 1):
+    if any(x.shape for x in P.args): return {}
+    point = [np.int64(v) for v in np.random.default_rng(0).integers(0, p, len(P.args))]
+    rows = [[n, str(v)] for n, v in zip(P.names, point)]
+    for name, f in [(P.label, P.f), ("g", g)]:
+        rows.append([f"{name}({P.inputs})", str(np.asarray(semiring(f, INTEGERS_MOD(p))(*point)))])
+    return {"table": {"columns": ["For example", f"modulo {p}"], "rows": rows}}
+
 def same(P, o):
     g = P.scope.get("g")
     if not callable(g): raise Unsuitable("Define a second function, g, to compare f with.")
@@ -339,7 +493,7 @@ def same(P, o):
     yes = same_polynomial(P.f, g, seed=0)(*P.args)
     return {"call": f"same_polynomial({P.label}, g)({P.inputs})",
             "answer": f"Yes, {P.label} and g are the same polynomial" if yes else f"No, {P.label} and g are different",
-            "note": "Runs both at a random point, with exact arithmetic modulo a prime. Different polynomials almost never agree there."}
+            "note": "Compared at a random point, with exact arithmetic modulo a prime.", **at_random_point(P, g)}
 
 INTERPRETERS = {
     "value": value, "gradient": gradient, "taylor": taylor_series, "lowrank": low_rank, "semiring": other_algebra,
@@ -354,11 +508,19 @@ def explain(e):
     message = e.msg if isinstance(e, SyntaxError) else str(e)
     return f"{type(e).__name__}{f' on line {line}' if line else ''}: {message}"
 
+def step_by_step(P, interpreter, options):
+    if interpreter not in STEPS: return None
+    try: return STEPS[interpreter](P, Steps(P), options)
+    # Some programs run but can't be written down as a jaxpr, such as `if x > 0`. Then leave out the steps.
+    except Exception: return None
+
 def interpret(code, interpreter, options, of_gradient=False):
     printed = io.StringIO()
     try:
         with contextlib.redirect_stdout(printed), np.errstate(all="ignore"):
-            result = INTERPRETERS[interpreter](Program(code, of_gradient), options)
+            P = Program(code, of_gradient)
+            result = INTERPRETERS[interpreter](P, options)
+            result["steps"] = step_by_step(P, interpreter, options)
     except Unsuitable as e:
         result = {"error": str(e)}
     except Exception as e:

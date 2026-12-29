@@ -12,10 +12,10 @@ SITE = pathlib.Path(__file__).parent
 PACKAGE = SITE.parent / "autodidax"
 
 def read_example(path):
-    """The first line is `# title | the interpreter to start with`"""
+    """The first line is `# title | interpreters that suit it`, and it starts with the first one."""
     first, code = path.read_text().split("\n", 1)
-    title, interpreter = first.removeprefix("# ").split(" | ")
-    return {"title": title, "interpreter": interpreter, "code": code.rstrip()}
+    title, suits = first.removeprefix("# ").split(" | ")
+    return {"title": title, "suits": suits.split(), "code": code.rstrip()}
 
 def examples():
     return [read_example(path) for path in sorted((SITE / "examples").glob("*.py"))]

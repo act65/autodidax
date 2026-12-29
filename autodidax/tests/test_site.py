@@ -57,11 +57,22 @@ def test_algebras(title, algebra):
     # a network is not a polynomial
     assert "error" not in out or title not in ("Paths in a graph", "Polynomial"), out
 
+@pytest.mark.parametrize("title, interpreter", [(t, i) for t, e in EXAMPLES.items() for i in e["suits"]])
+def test_suitable_examples(title, interpreter):
+    """The page opens these by itself, so they need to show something interesting"""
+    out = interpret(title, interpreter)
+    assert not out.get("error") and not out.get("poor")
+    assert out["steps"] or interpreter in ("same", "program")
+
+def test_every_interpreter_has_an_example_and_an_explanation():
+    assert {i for e in EXAMPLES.values() for i in e["suits"]} == set(playground.INTERPRETERS)
+    page = (SITE / "index.html").read_text()
+    assert re.findall(r'<article data-for="(\w+)"', page) == list(playground.INTERPRETERS)
+
 def test_page_has_every_interpreter():
     page = (SITE / "index.html").read_text()
     assert set(re.findall(r'name="interpreter" value="(\w+)"', page)) == set(playground.INTERPRETERS)
     assert set(re.findall(r'<option value="(\w+)"', page)) == set(playground.ALGEBRAS)
-    assert {e["interpreter"] for e in EXAMPLES.values()} <= set(playground.INTERPRETERS)
 
 # --- answers
 
@@ -136,6 +147,39 @@ def test_no_gradient_where_there_is_no_function():
     out = interpret("from autodidax.core.primitives import log\nf = lambda x: log(x)\nx = 1", "gradient")
     (f, df), xs = out["plots"][0]["lines"], out["plots"][0]["xs"]
     assert all((y is None) == (dy is None) == (x <= 0) for x, y, dy in zip(xs, f["ys"], df["ys"]))
+
+# --- step by step
+
+def steps(code, interpreter, **options): return interpret(code, interpreter, **options)["steps"]["rows"]
+SQUARE = "from autodidax.core.primitives import sin\ndef f(x): return sin(x) * x + 2 * x\nx = 1"
+
+def test_steps_are_named():
+    assert [row[0] for row in steps(SQUARE, "value")] == ["a = sin(x)", "b = a * x", "c = 2 * x", "d = b + c"]
+    names = [row[0] for row in steps("Neural network", "value")]
+    assert names[0] == "a = W1 * x" and "W3 @" in names[-1] and not any("constant" in name for name in names)
+
+def test_steps():
+    s = np.sin(1.)
+    close = lambda shown, expected: np.testing.assert_allclose([float(v) for v in shown], expected, rtol=1e-5)
+    close([row[1] for row in steps(SQUARE, "value")], [s, s, 2, s + 2])
+    # d(output) / d(sin x) = x = 1, and the others are only added
+    close([row[2] for row in steps("def f(x):\n    y = 3 * x\n    return y * y\nx = 1", "gradient")], [6, 1])
+    assert [row[1] for row in steps("Polynomial", "degree")] == ["polynomial of degree 3", "quadratic", "polynomial of degree 3", "linear", "polynomial of degree 3", "polynomial of degree 3"]
+    assert [row[1] for row in steps("Polynomial", "taylor", order=2)][:2] == ["[1, 3, 3]", "[1, 2, 1]"]
+    assert steps("def f(x): return x * x\nx = 3", "ito") == [["a = x * x", "9", "1", "6"]]
+    assert steps("Polynomial", "semiring", algebra="POLYNOMIALS")[-1][1] == "6 + 3·x + x^2 + x^3"
+    # stops at the first problem
+    assert [row[1] for row in steps("Polynomial", "units")] == ["m^3", "m^2", "stops here: units don't match, m^3 and m^2"]
+
+def test_steps_of_paths():
+    """Bellman-Ford: the shortest path with at most 1, 2, 3 arrows"""
+    out = interpret(GRAPH.replace("ARROWS", repr(ARROWS)), "semiring")["steps"]
+    assert [row[1] for row in out["rows"]] == ["3.5", "3.5", "3", "3"]
+    assert "start to end" in out["caption"]
+
+def test_no_steps_without_a_jaxpr():
+    out = interpret("def f(x):\n    return x if x > 0 else -x\nx = -2", "value")
+    assert out["answer"] == "2" and out["steps"] is None
 
 # --- mistakes in the program
 
