@@ -21,8 +21,7 @@
     <label class="example">Example <select id="example"><!-- examples --></select></label>
     <button id="reset" type="button" hidden>Undo changes</button>
   </div>
-  <p id="switched" class="hint" aria-live="polite"></p>
-  <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code that defines f and its inputs"></textarea>
+  <div id="editor"><textarea id="code" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code that defines f and its inputs"></textarea></div>
   <p class="hint">Edit anything. <code>f</code> is the function, and the variables with the names of its parameters are the inputs. Use functions such as <code>sin</code> from <code>autodidax.core.primitives</code> inside of <code>f</code>, and not those of numpy.</p>
 </section>
 
@@ -36,7 +35,7 @@
         <label><input type="radio" name="interpreter" value="value"><span>Value</span></label>
         <label><input type="radio" name="interpreter" value="gradient"><span>Gradient</span></label>
         <label><input type="radio" name="interpreter" value="taylor"><span>Taylor series</span></label>
-        <label><input type="radio" name="interpreter" value="chebyshev"><span>Whole function</span></label>
+        <label><input type="radio" name="interpreter" value="chebyshev"><span>Chebyshev series</span></label>
         <label><input type="radio" name="interpreter" value="semiring"><span>Another + and ×</span></label>
         <label><input type="radio" name="interpreter" value="ito"><span>Random walk</span></label>
       </div>
@@ -71,6 +70,7 @@
       </div>
     </div>
   </fieldset>
+  <p id="unsuited" class="hint" aria-live="polite"></p>
   <div id="options">
     <label data-for="taylor">Order <output></output><input id="order" type="range" min="0" max="16" step="1" value="4"></label>
     <label data-for="lowrank">Rank <output></output><input id="rank" type="range" min="1" max="16" step="1" value="3"></label>
@@ -120,6 +120,30 @@
     <details id="printed" hidden><summary>Printed by the program</summary><pre></pre></details>
   </div>
 
+  <div id="carries">
+    <h3>What does a number turn into?</h3>
+    <p class="lift" data-for="value" hidden>a number → <b>a number</b></p>
+    <p class="lift" data-for="gradient" hidden>a number → <b>a number, and how it reacts to a small change</b></p>
+    <p class="lift" data-for="taylor" hidden>a number → <b>the start of its Taylor series</b></p>
+    <p class="lift" data-for="chebyshev" hidden>a number → <b>a whole function, as a sum of waves</b></p>
+    <p class="lift" data-for="semiring" hidden>a number → <b>an element of another algebra</b></p>
+    <p class="lift" data-for="ito" hidden>a number → <b>a number that moves: its value, its drift and its shaking</b></p>
+    <p class="lift" data-for="exact" hidden>a number → <b>a fraction, or a recipe for all of its digits</b></p>
+    <p class="lift" data-for="rounding" hidden>a number → <b>a number, and an interval that contains the exact one</b></p>
+    <p class="lift" data-for="precision" hidden>a number → <b>the closest one that fits in a few bits</b></p>
+    <p class="lift" data-for="affine" hidden>a number → <b>a middle, plus errors that each have a name</b></p>
+    <p class="lift" data-for="uncertainty" hidden>a number → <b>a number, and its slope for each input</b></p>
+    <p class="lift" data-for="lowrank" hidden>a matrix → <b>a few columns and rows, and a bound on the error</b></p>
+    <p class="lift" data-for="degree" hidden>a number → <b>its degree</b>, and the number itself is gone</p>
+    <p class="lift" data-for="convexity" hidden>a number → <b>six facts about its shape and sign</b>, and the number itself is gone</p>
+    <p class="lift" data-for="symmetry" hidden>a number → <b>how it reacts if the input is changed</b>, and the number itself is gone</p>
+    <p class="lift" data-for="same" hidden>a number → <b>a whole number, modulo a prime</b></p>
+    <p class="lift" data-for="units" hidden>a number → <b>a number with a unit</b></p>
+    <p class="lift" data-for="program" hidden>a number → <b>a name with a type and a shape</b>, and the number itself is gone</p>
+    <p class="lift" data-for="cost" hidden>a number → <b>a shape</b>, and the number itself is gone</p>
+    <p class="lift" data-for="incremental" hidden>a number → <b>a number that is remembered, and whether it changed</b></p>
+    <div id="carries-table"></div>
+  </div>
   <div id="explanations">
     <h3>How it works</h3>
     <article data-for="value" hidden>

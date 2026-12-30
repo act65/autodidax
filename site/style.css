@@ -29,7 +29,7 @@
   }
 }
 
-* { box-sizing: border-box; }
+*, ::before, ::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--surface); color: var(--text); font: 17px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
 header, main, footer { max-width: 1320px; margin: 0 auto; padding: 0 28px; }
@@ -49,15 +49,18 @@ button:hover { border-color: var(--accent-text); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 48px; align-items: start; }
-#program { position: sticky; top: 20px; }
-#switched:empty { display: none; }
-#switched { margin-bottom: 8px; }
+/* a program that is higher than the window sticks with its end, so that you can reach all of it */
+#program { position: sticky; top: min(20px, calc(100vh - var(--height, 0px) - 20px)); }
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; min-height: 40px; margin-bottom: 12px; }
 #meaning h2 { min-height: 40px; display: flex; align-items: center; margin-bottom: 12px; }
 select { font: inherit; font-size: 0.95rem; color: var(--text); background: var(--surface); border: 1px solid var(--control); border-radius: 6px; padding: 7px 10px; max-width: 100%; }
 .example { margin-left: auto; color: var(--text-2); font-size: 0.95rem; }
 .example select { margin-left: 6px; }
-textarea { width: 100%; display: block; resize: vertical; height: min(500px, 60vh); line-height: 1.6; font-size: 0.86rem; padding: 18px; color: var(--text); background: var(--panel); border: 1px solid transparent; border-radius: 8px; white-space: pre; overflow: auto; tab-size: 4; margin-bottom: 12px; }
+/* the textarea and a hidden copy of its text are in the same place. The copy gives it its height */
+#editor { display: grid; margin-bottom: 12px; }
+#editor::after { content: attr(data-code) " "; visibility: hidden; }
+textarea, #editor::after { grid-area: 1 / 1; width: 100%; min-width: 0; font: 0.86rem/1.6 var(--mono); padding: 18px; border: 1px solid transparent; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+textarea { display: block; resize: none; overflow: hidden; margin: 0; color: var(--text); background: var(--panel); border-radius: 8px; }
 
 /* the interpreters */
 fieldset { border: 0; margin: 0 0 16px; padding: 0; display: grid; gap: 10px; min-width: 0; }
@@ -68,6 +71,10 @@ fieldset label { cursor: pointer; position: relative; }
 fieldset input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 fieldset span { display: block; padding: 4px 11px; border: 1px solid var(--line); border-radius: 6px; font-size: 0.95rem; }
 fieldset label:hover span { border-color: var(--control); }
+fieldset input:disabled { pointer-events: none; }
+fieldset input:disabled + span { color: var(--control); background: var(--panel); border-color: transparent; cursor: help; }
+#unsuited { max-width: none; min-height: 2.1em; }
+#unsuited button { font-size: inherit; padding: 1px 9px; margin: 0 6px 4px 0; }
 fieldset input:checked + span { background: var(--chosen); border-color: var(--chosen); color: #fff; }
 fieldset input:focus-visible + span { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 #options { display: flex; flex-wrap: wrap; gap: 8px 32px; align-items: end; margin-bottom: 14px; font-size: 0.95rem; }
@@ -79,7 +86,15 @@ input[type="range"] { width: 100%; display: block; height: 28px; margin: 0; }
 output { font-variant-numeric: tabular-nums; color: var(--text-2); }
 
 /* the explanation */
-#explanations, #steps { border-top: 1px solid var(--line); margin-top: 26px; padding-top: 20px; }
+#carries, #explanations, #steps { border-top: 1px solid var(--line); margin-top: 26px; padding-top: 20px; }
+.lift { font-size: 1.1rem; }
+.scroll { overflow-x: auto; }
+#carries td { vertical-align: top; }
+#carries tr :not(:last-child) { font-family: var(--mono); font-size: 0.85rem; }
+#carries td:first-child, #carries th { white-space: nowrap; }
+#carries tbody tr:first-child td { color: var(--text-2); }
+#carries td:last-child { min-width: 170px; padding-right: 0; }
+#carries .scroll + p { margin-top: 10px; }
 .rules { margin-top: 4px; }
 .rules td { vertical-align: top; }
 .rules td:first-child { white-space: nowrap; }
@@ -97,7 +112,7 @@ output { font-variant-numeric: tabular-nums; color: var(--text-2); }
 #result[aria-busy="true"] #figures { opacity: 0.75; }
 #figures { display: grid; gap: 22px; margin-top: 12px; }
 figure { margin: 0; min-width: 0; }
-#listing { background: var(--panel); border-radius: 8px; padding: 18px; line-height: 1.55; max-height: 520px; margin-top: 14px; }
+#listing { background: var(--panel); border-radius: 8px; padding: 18px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 520px; margin-top: 14px; }
 details { margin-top: 16px; }
 summary { cursor: pointer; color: var(--text-2); font-size: 0.95rem; }
 details > div, details > pre { margin-top: 10px; max-height: 360px; overflow: auto; }
@@ -146,10 +161,12 @@ footer { padding-top: 48px; padding-bottom: 48px; color: var(--text-2); font-siz
 @media (max-width: 900px) {
   main { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   #program { position: static; }
-  textarea { height: 380px; }
 }
 @media (max-width: 640px) {
   .group { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  #carries th, #carries td { padding-right: 12px; }
+  #carries tr :not(:last-child) { font-size: 0.78rem; }
+  #carries td:last-child { min-width: 100px; font-size: 0.88rem; line-height: 1.4; }
 }
 @media (max-width: 480px) {
   header, main, footer { padding-left: 16px; padding-right: 16px; }

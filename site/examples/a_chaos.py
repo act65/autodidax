@@ -1,4 +1,4 @@
-# Chaos | exact value precision cost program
+# Chaos | exact value precision cost program gradient taylor degree
 # Each step makes an error about twice as large
 def f(x):
     for _ in range(60):

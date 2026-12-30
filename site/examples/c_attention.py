@@ -1,4 +1,4 @@
-# Attention | symmetry value precision exact affine cost program
+# Attention | symmetry value precision exact affine cost program rounding uncertainty incremental
 import numpy as np
 from autodidax.core.primitives import (
     exp, expand_dims, reduce_sum, transpose)

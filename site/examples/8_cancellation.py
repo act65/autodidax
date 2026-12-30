@@ -1,4 +1,4 @@
-# Cancellation | precision exact rounding value gradient symmetry cost program
+# Cancellation | precision exact rounding value gradient symmetry cost program taylor chebyshev ito uncertainty
 from autodidax.core.primitives import cos
 
 # close to 0.5 for small x. But 1 - cos(x) is then the

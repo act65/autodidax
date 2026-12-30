@@ -1,4 +1,4 @@
-# Picture | lowrank value rounding uncertainty cost program precision affine symmetry incremental
+# Picture | lowrank value rounding uncertainty cost program precision affine symmetry incremental exact
 import numpy as np
 from autodidax.core.primitives import sin
 

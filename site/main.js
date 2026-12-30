@@ -60,7 +60,8 @@ async function update() {
   do {
     again = false;
     let result;
-    try { result = await interpret(question()); } catch { break; } // startPython tells what is wrong
+    if (!chosen()) result = { answer: "Choose an interpreter." };
+    else try { result = await interpret(question()); } catch { break; } // startPython tells what is wrong
     // while something is dragged, show what we have. otherwise only show the answer to this question
     if (!again || dragging) show(result);
   } while (again);
@@ -69,7 +70,8 @@ async function update() {
 }
 
 function showOptions() {
-  document.querySelectorAll("#explanations [data-for]").forEach((el) => { el.hidden = el.dataset.for !== chosen(); });
+  for (const id of ["options", "carries", "explanations"]) $(id).hidden = !chosen();
+  document.querySelectorAll("#explanations [data-for], #carries [data-for]").forEach((el) => { el.hidden = el.dataset.for !== chosen(); });
   document.querySelectorAll("#options [data-for]").forEach((el) => {
     el.hidden = el.dataset.for !== chosen() || (el.dataset.algebra && el.dataset.algebra !== $("algebra").value);
     const output = el.querySelector("output"), input = el.querySelector("input");
@@ -78,8 +80,13 @@ function showOptions() {
 }
 
 let typing;
-code.addEventListener("input", () => { example.code = code.value; example.edited = true; showEdited(); clearTimeout(typing); typing = setTimeout(update, 400); });
+code.addEventListener("input", () => { example.code = code.value; example.edited = true; showEdited(); fit(); clearTimeout(typing); typing = setTimeout(update, 400); });
 $("options").addEventListener("input", update);
+
+// The box is as high as the program: style.css puts a copy of the text below it, that makes the room.
+const fit = () => { $("editor").dataset.code = code.value; };
+// If the program is higher than the window, then scroll to the end of it before it sticks.
+new ResizeObserver(() => $("program").style.setProperty("--height", `${$("program").offsetHeight}px`)).observe($("program"));
 
 // --- examples. Each one remembers how you changed it.
 
@@ -87,33 +94,57 @@ let example = null;
 examples.forEach((e, i) => { e.original = e.code; e.edited = false; e.option = $("example").options[i]; });
 const labelOf = (interpreter) => document.querySelector(`input[value=${interpreter}] + span`).textContent;
 
-function openExample(next, message = "") {
+function openExample(next) {
   example = next;
   code.value = next.code;
-  code.scrollTop = 0;
   $("example").value = String(examples.indexOf(next));
   $("of-gradient").checked = false;
-  $("switched").textContent = message;
-  if (!next.suits.includes(chosen())) document.querySelector(`input[name=interpreter][value=${next.suits[0]}]`).checked = true;
+  fit();
   showEdited();
   update();
 }
 function showEdited() {
   example.option.textContent = example.title + (example.edited ? " (edited)" : "");
   $("reset").hidden = example.code === example.original;
+  showSuitable();
 }
-// preferably one that is about this interpreter
-const exampleFor = (interpreter) => examples.find((e) => e.suits[0] === interpreter) ?? examples.find((e) => e.suits.includes(interpreter));
-const openExampleFor = (interpreter) => {
-  const next = exampleFor(interpreter);
-  openExample(next, `Opened “${next.title}”, which suits “${labelOf(interpreter)}”.`);
-};
+
+// Interpreters that don't suit an example are grey. We don't know about a program
+// that somebody wrote, so then all of them can be chosen.
+const suits = (interpreter) => example.edited || example.suits.includes(interpreter);
+function showSuitable() {
+  const inputs = [...document.querySelectorAll("input[name=interpreter]")];
+  const dropped = inputs.find((el) => el.checked && !suits(el.value));
+  inputs.forEach((el) => { el.disabled = !suits(el.value); });
+  if (dropped) dropped.checked = false;
+  $("unsuited").replaceChildren(...(dropped ? whereToFind(dropped.value) : inputs.some((el) => el.disabled) ? ["The grey ones don’t suit this example. Click on one to see which examples do."] : []));
+}
+function whereToFind(interpreter) {
+  const open = (e) => {
+    const button = html("button", { type: "button", textContent: e.title });
+    button.addEventListener("click", () => openExampleFor(interpreter, e));
+    return button;
+  };
+  return [`“${labelOf(interpreter)}” does not suit “${example.title}”. Try it on `, ...examplesFor(interpreter).slice(0, 3).map(open)];
+}
+// Each example lists what suits it, with the best ones first
+function examplesFor(interpreter) {
+  const place = (e) => e.suits.indexOf(interpreter);
+  return examples.filter((e) => place(e) >= 0).sort((a, b) => place(a) - place(b));
+}
+const exampleFor = (interpreter) => examplesFor(interpreter)[0];
+function openExampleFor(interpreter, next = exampleFor(interpreter)) {
+  const input = document.querySelector(`input[name=interpreter][value=${interpreter}]`);
+  input.disabled = false;
+  input.checked = true;
+  openExample(next);
+}
 
 $("example").addEventListener("change", () => openExample(examples[$("example").value]));
-$("interpreters").addEventListener("change", () => {
-  // never replace a program that somebody wrote
-  if (!example.edited && !example.suits.includes(chosen())) openExampleFor(chosen());
-  else { $("switched").textContent = ""; update(); }
+$("interpreters").addEventListener("change", () => { showSuitable(); update(); });
+$("interpreters").addEventListener("click", (ev) => {
+  const input = ev.target.closest("label")?.querySelector("input");
+  if (input?.disabled) $("unsuited").replaceChildren(...whereToFind(input.value));
 });
 $("suggestion").addEventListener("click", () => openExampleFor(chosen()));
 $("reset").addEventListener("click", () => { example.code = example.original; example.edited = false; openExample(example); });
@@ -123,6 +154,7 @@ let dragging = false;
 function rewrite(pattern, text) {
   if (!pattern.test(code.value)) return false;
   example.code = code.value = code.value.replace(pattern, () => text);
+  fit();
   showEdited();
   update();
   return true;
@@ -358,7 +390,7 @@ function show(r) {
   $("listing").hidden = !r.code;
   $("listing").textContent = r.code ?? "";
   $("suggestion").hidden = !(r.error || r.poor) || example === exampleFor(chosen());
-  $("suggestion").textContent = `Open an example for “${labelOf(chosen())}”`;
+  if (chosen()) $("suggestion").textContent = `Open an example for “${labelOf(chosen())}”`;
   $("printed").hidden = !r.printed;
   $("printed").querySelector("pre").textContent = r.printed ?? "";
   if (r.error) fail(r.error); else {
@@ -394,6 +426,9 @@ function show(r) {
     rows: r.graph.arrows.map((a) => [`${a.from} → ${a.to}`, a.length.toFixed(2), a.use === null ? "none" : a.use.toFixed(2)]),
   }))));
   $("numbers").replaceChildren(...numbers);
+  $("carries-table").replaceChildren(...(r.carried ? [
+    html("p", {}, ...(r.carried.tracer ? [`This is what f really gets. It is a `, html("code", { textContent: r.carried.tracer }), `, and it carries:`] : [])),
+    html("div", { className: "scroll" }, table(r.carried)), html("p", { className: "hint", textContent: r.carried.caption })] : []));
   $("steps").hidden = !r.steps;
   if (r.steps) $("steps-table").replaceChildren(table(r.steps), html("p", { className: "hint", textContent: r.steps.caption }));
 }
@@ -421,4 +456,4 @@ function updateDragged(plots) {
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);
 startPython();
-openExample(examples[0]);
+openExampleFor(examples[0].suits[0], examples[0]);
