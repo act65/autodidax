@@ -42,6 +42,7 @@ NOT_FOR = {
     # a pole, a polynomial of degree 2^60, or more than one number
     *((title, "chebyshev") for title in EXAMPLES if title not in ("Neural network", "Polynomial", "Waves", "Loss of a classifier", "Cancellation")),
     *((title, i) for title in ("Attention", "Spreadsheet") for i in ("gradient", "taylor", "ito")),
+    ("Neural network, 64 inputs", "taylor"), ("Neural network, 64 inputs", "ito"),
     *((title, "same") for title in EXAMPLES if title not in ("Polynomial", "Energy of a spring")),
 }
 
@@ -221,6 +222,13 @@ def test_incremental():
     # with one number that goes in, everything depends on it
     assert interpret("Neural network", "incremental")["poor"]
     assert not interpret("Attention", "incremental")["poor"]
+    # but with 64, it is one term in each sum. The first layer: 32 sums, with 1 product and 6 additions
+    out = interpret("Neural network, 64 inputs", "incremental")
+    first = out["steps"]["rows"][0]
+    assert first == ["a = W1 @ x", "32 of 32", f"{32 * 7} of {32 * 127:,}"]
+    done, total = re.match(r"(\S+) of (\S+) operations", out["answer"]).groups()
+    assert int(done.replace(",", "")) < 0.3 * int(total.replace(",", ""))
+    assert ["parts of sums", "none", f"{32 * 127:,} numbers"] in [row[:3] for row in out["carried"]["rows"]]
 
 # --- step by step
 

@@ -238,9 +238,9 @@ def step_units(P, S, o):
             break
     return S.table("Unit", shown)
 
-def step_cost(P, S, o):
-    counts = [sum(count_flops(Jaxpr([], [eqn], [])).values()) for eqn in S.eqns]
-    return {**S.table("Operations", [f"{c:,}" for c in counts]), "caption": ""}
+def operations(eqn): return sum(count_flops(Jaxpr([], [eqn], [])).values())
+
+def step_cost(P, S, o): return {**S.table("Operations", [f"{operations(eqn):,}" for eqn in S.eqns]), "caption": ""}
 
 def step_degree(P, S, o): return {**S.table("Degree", list(map(str, degree(S.f)(*P.args)))), "caption": ""}
 
@@ -284,8 +284,11 @@ def step_symmetry(P, S, o): return {**S.table(f"If {P.names[0]} changes", list(m
 
 def step_incremental(P, S, o):
     run, _ = change_and_rerun(P, o)
-    changed = {id(eqn): c for eqn, c in zip(S.jaxpr.eqns, run.changed)}
-    return {**S.table("Results that changed", [f"{changed[id(eqn)].sum():,} of {changed[id(eqn)].size:,}" for eqn in S.eqns]), "caption": ""}
+    done = {id(eqn): (c, w) for eqn, c, w in zip(S.jaxpr.eqns, run.changed, run.work)}
+    def show(eqn):
+        changed, work = done[id(eqn)]
+        return f"{changed.sum():,} of {changed.size:,}", f"{work:,} of {operations(eqn):,}"
+    return {**S.table(("Results that changed", "Operations"), list(map(show, S.eqns))), "caption": ""}
 
 def step_chebyshev(P, S, o): return S.table("Degree", [str(s.degree) for s in chebyshev(S.f, around(P, o))])
 
@@ -491,17 +494,18 @@ def carry_program(C, o):
 def carry_cost(C, o):
     C.one = lambda x: x
     make_jaxpr(C.spy, *C.P.args)
-    cost = lambda eqn: f"{sum(count_flops(Jaxpr([], [eqn], [])).values()):,}"
     return [(".shape", "its shape. There is no value", [str(t.aval.shape) if t.aval.shape else "() for one number" for t in C.seen]),
-            ("operations", "what it takes to compute it", ["0", *([cost(C.eqn)] if len(C.seen) > 1 else [])])]
+            ("operations", "what it takes to compute it", ["0", *([f"{operations(C.eqn):,}"] if len(C.seen) > 1 else [])])]
 
 def carry_incremental(C, o):
     C.one = lambda x: x
     run, (x, _) = change_and_rerun(C.P, o)
     where = [x != C.P.args[0], *([] if C.first is None else [next(c for eqn, c in zip(C.S.jaxpr.eqns, run.changed) if eqn is C.eqn)])]
     values = C.pair(x, *C.P.args[1:])
+    tree = None if C.first is None else run.trees.get(next(mine.out_binders[0] for mine, eqn in zip(run.jaxpr.eqns, C.S.jaxpr.eqns) if eqn is C.eqn))
+    parts = [] if tree is None else [("parts of sums", "remembered too. So if one term changes, there is no need to add up all of them", ["none", f"{sum(level.size for level in tree.levels):,} numbers"])]
     return [("result", "remembered from the last time, and updated where needed", [describe(v) for v in values]),
-            ("changed", "which of its numbers are not what they were", [f"{np.sum(w):,} of {np.size(w):,}" for w in where])]
+            ("changed", "which of its numbers are not what they were", [f"{np.sum(w):,} of {np.size(w):,}" for w in where]), *parts]
 
 CARRIES = {"value": carry_value, "gradient": carry_gradient, "taylor": carry_taylor, "chebyshev": carry_chebyshev, "semiring": carry_semiring, "ito": carry_ito,
            "exact": carry_exact, "rounding": carry_rounding, "precision": carry_precision, "affine": carry_affine, "uncertainty": carry_uncertainty, "lowrank": carry_lowrank,

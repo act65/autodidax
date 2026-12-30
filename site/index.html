@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>autodidax: one program, many meanings</title>
+<title>autodidax: one program, many interpretations</title>
 <meta name="description" content="Write a function in Python, and choose an interpreter: gradients, Taylor series, low rank matrices, shortest paths. Runs in your browser.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='3.5' cy='8' r='2.5' fill='%23257de0'/><circle cx='12.5' cy='3.5' r='2.5' fill='%23257de0'/><circle cx='12.5' cy='12.5' r='2.5' fill='%23257de0'/><path d='M3.5 8 12.5 3.5M3.5 8l9 4.5' stroke='%23257de0' stroke-width='1.5'/></svg>">
 </head>
 <body>
 <header>
-  <h1>One program, many meanings</h1>
-  <p class="lead">JAX can give a program another meaning, such as its derivative. autodidax is a small JAX in numpy, with some more unusual ones. Write a function, and choose how to interpret it. The numbers that go in are then replaced by something that carries more information, and + and × know what to do with that. The function does not notice.</p>
+  <h1>One program, many interpretations</h1>
+  <p class="lead">JAX can interpret a program in another way, for example to get its derivative. autodidax is a small JAX in numpy, with some more unusual interpreters. Write a function, and choose how to interpret it. The numbers that go in are then replaced by something that carries more information, and + and × know what to do with that. The function does not notice.</p>
 </header>
 
 <main>
@@ -26,7 +26,7 @@
 </section>
 
 <section id="meaning" aria-labelledby="meaning-title">
-  <h2 id="meaning-title">What does it mean?</h2>
+  <h2 id="meaning-title">How to interpret it?</h2>
   <fieldset id="interpreters">
     <legend class="visually-hidden">Interpreter</legend>
     <div class="group" role="group" aria-labelledby="group-0">
@@ -244,7 +244,8 @@
     <article data-for="incremental" hidden>
       <p>This works like a spreadsheet. It remembers the result of every operation. When the input changes, it follows the change through the program, and only computes the numbers that depend on it.</p>
       <p>It also stops early. If the new result is the same as the old one, then nothing after that needs to change. That happens for example after a <code>minimum</code>, if another number is still the smallest.</p>
-      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>only add where x or y changed</td></tr><tr><td><code>A @ B</code></td><td>only the rows where A changed, and the columns where B changed</td></tr><tr><td><code>minimum(x, y)</code></td><td>compute it, and stop if the smallest is the same</td></tr></tbody></table>
+      <p>A neural network looks hopeless: each result of <code>W @ x</code> depends on every number of <code>x</code>. But if one of those changes, then only one term of each sum does. So this remembers the terms, the sums of two terms, the sums of two of those, and so on. For a sum of 64 terms that is 6 additions, and not 63. Chess programs use a similar trick, to run a network for millions of positions per second.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>only add where x or y changed</td></tr><tr><td><code>A @ B</code></td><td>only the terms where A or B changed, and the partial sums that those are in</td></tr><tr><td><code>minimum(x, y)</code></td><td>compute it, and stop if the smallest is the same</td></tr></tbody></table>
     </article>
   </div>
   <div id="steps" hidden>

@@ -39,7 +39,7 @@ What's something silly we could do with this tool?
 | `tools.precision` | `low_precision(f, FLOAT16)`: round after every operation. `blame(f, FLOAT16)`: which operation ruins the answer? |
 | `tools.exact` | `exact(f)`: real numbers without rounding errors, with as many digits as you ask for |
 | `tools.chebyshev` | `chebyshev(f, (a, b))`: run `f` for every `x` at once. Then integrate it, or find its roots |
-| `tools.incremental` | `incremental(f)`: call it again, and only what depends on the changes is computed |
+| `tools.incremental` | `incremental(f)`: call it again, and only what depends on the changes is computed. For one of n terms in a sum, that is log₂(n) additions |
 | `tools.variance` | `var(f)`: first order propagation of variance |
 | `tools.semiring` | `semiring(f, R)`: evaluate with another + and ×. `tropical(f)` is `semiring(f, MIN_PLUS)` |
 | | `same_polynomial(f, g)(*args)`: do two programs compute the same polynomial? |
