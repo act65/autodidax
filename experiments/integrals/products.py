@@ -55,12 +55,17 @@ def train(R, seed):
         through = pull(dZ)
         p = adam.step(p, {k: direct[k] + through[k] for k in p})
         seconds += time.perf_counter() - t
-    # Does it integrate to 1? On a grid of 40^4 points, with every term multiplied out
+    # Does it integrate to 1? First on a grid of 40^4 points, with every term multiplied out
     xs, ws = gauss(40)
     grid = np.stack(np.meshgrid(*[xs] * D, indexing="ij"), -1).reshape(-1, D)
     weights = np.multiply.outer(np.multiply.outer(ws, ws), np.multiply.outer(ws, ws)).ravel()
     total = sum(float(np.exp(log_density(p, Z, grid[k:k + 50000])) @ weights[k:k + 50000]) for k in range(0, len(grid), 50000))
-    return {"R": R, "seed": seed, "seconds": seconds, "history": history, "total": total, "best_possible": float(-np.mean(log_truth(new)))}
+    # Then factor by factor. With 40 points this has to repeat the answer of the grid, errors included. With 2000 it is precise
+    share = np.exp(p["u"]) / np.exp(p["u"]).sum()
+    def factors(n): return by_points(g, p, *gauss(n))[0]
+    def by_factors(n): return float(share @ np.prod(factors(n) / Z, 0))
+    return {"R": R, "seed": seed, "seconds": seconds, "history": history, "total_grid_40": total, "total_factors_40": by_factors(40),
+            "total_factors_2000": by_factors(2000), "worst_factor": float(np.max(np.abs(Z / factors(2000) - 1))), "best_possible": float(-np.mean(log_truth(new)))}
 
 def main(seeds):
     name = f"products_{seeds[0]}"

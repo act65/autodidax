@@ -54,4 +54,4 @@ def finished(name):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 def save(name, row):
-    with open(RESULTS / f"{name}.jsonl", "a") as f: f.write(json.dumps(row) + "\n")
+    with open(RESULTS / f"{name}.jsonl", "a") as f: f.write(json.dumps(row, default=float) + "\n")
