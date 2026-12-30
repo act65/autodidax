@@ -147,6 +147,11 @@ run.operations, run.total           # 139, instead of 13900
 These can also be applied to `grad(f)`. The other way around does not work for those that compute with something
 other than numpy (`exact`, `affine`, `low_precision`, `chebyshev`, `lowrank` and `err`). They have to be the innermost.
 
+## Experiments
+
+`experiments/integrals` trains networks through their integrals, with `tools.chebyshev`, an adaptive rule and fixed quadrature.
+For example `python -m experiments.integrals.density 0`. The results are in `experiments/integrals/results`.
+
 ## Site
 
 A page where you can play with the interpreters. It runs this package in the browser, with [Pyodide](https://pyodide.org).

@@ -1,0 +1,9 @@
+{"w": 0.5, "largest": 54.598150033144236, "error_of_denominator": 1.2573275753879898e-14, "interpreter": 47, "adaptive": 64}
+{"w": 1.0, "largest": 2980.9579870417283, "error_of_denominator": 2.6180113632534585e-10, "interpreter": 77, "adaptive": 128}
+{"w": 1.5, "largest": 162754.79141900392, "error_of_denominator": 3.725481679793134e-11, "interpreter": 99, "adaptive": 256}
+{"w": 2.0, "largest": 8886110.520507872, "error_of_denominator": 2.325454662166493e-09, "interpreter": "the output of div is not a polynomial for x between -4 and 4: is there a kink, or a pole nearby?", "adaptive": 256}
+{"w": 2.5, "largest": 485165195.4097903, "error_of_denominator": 9.185902957731251e-08, "interpreter": "the output of div is not a polynomial for x between -4 and 4: is there a kink, or a pole nearby?", "adaptive": 256}
+{"w": 3.0, "largest": 26489122129.84347, "error_of_denominator": 4.938316392644193e-06, "interpreter": "the output of div is not a polynomial for x between -4 and 4: is there a kink, or a pole nearby?", "adaptive": 512}
+{"w": 3.5, "largest": 1446257064291.475, "error_of_denominator": 0.0002503956634885632, "interpreter": "the output of div is not a polynomial for x between -4 and 4: is there a kink, or a pole nearby?", "adaptive": 512}
+{"w": 4.0, "largest": 78962960182680.69, "error_of_denominator": 0.04978710658413378, "interpreter": "the output of div is not a polynomial for x between -4 and 4: is there a kink, or a pole nearby?", "adaptive": 512}
+{"w": 6.0, "largest": 7.016735912097631e+20, "error_of_denominator": 281598.97267627757, "interpreter": "the output of div is not a polynomial for x between -4 and 4: it is infinite or undefined somewhere", "adaptive": 1024}
