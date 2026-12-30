@@ -15,7 +15,7 @@ import numpy as np
 from autodidax.core.primitives import exp, reduce_sum, sin
 from autodidax.interpreters.chebyshev import Unresolved
 from autodidax.tools.vjp import grad
-from experiments.integrals.common import DOMAIN, Adam, by_points, by_series, finished, gauss, save
+from experiments.integrals.common import DOMAIN, Adam, by_adaptive, by_points, by_series, finished, gauss, save
 
 H, STEPS, LR = 32, 1000, 0.02
 PARTS = [(0.4, -2., 0.45), (0.3, 0.5, 0.08), (0.3, 2., 0.4)]  # weight, mean, standard deviation
@@ -36,12 +36,13 @@ POINTS = {f"gauss_{n}": gauss(n) for n in (16, 32, 64, 128, 256)}
 
 def integrate(method, p, rng):
     if method == "series": return by_series(g, p)
+    if method == "adaptive": return by_adaptive(g, p)
     if method.startswith("monte_carlo"):
         n = int(method.split("_")[-1])
         return by_points(g, p, rng.uniform(*DOMAIN, n), np.full(n, 8 / n))
     return by_points(g, p, *POINTS[method])
 
-METHODS = ["series", *POINTS, "monte_carlo_64", "monte_carlo_256"]
+METHODS = ["series", *POINTS, "monte_carlo_64", "monte_carlo_256", "adaptive"]
 
 def train(method, seed):
     data_rng = np.random.default_rng([seed, 0])

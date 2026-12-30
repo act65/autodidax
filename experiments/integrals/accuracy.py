@@ -5,6 +5,7 @@ For random networks with one hidden layer, and weights of a growing scale. The r
 quadrature with 6000 points (for relu: 400 points between each pair of kinks).
 
     python -m experiments.integrals.accuracy ACTIVATION ...
+    python -m experiments.integrals.adaptive ACTIVATION ...     (the same networks, with an adaptive rule)
 """
 import sys
 import time
@@ -21,6 +22,13 @@ ACTIVATIONS = {
     "relu": lambda z: -minimum(-z, 0.)}
 SCALES = [0.5, 1., 2., 4., 8., 16.]
 H = 16
+
+def network(name, scale, seed):
+    act, rng = ACTIVATIONS[name], np.random.default_rng([seed, 1])
+    p = {"w": rng.normal(size=H) * scale, "b": rng.uniform(-np.pi, np.pi, H), "v": rng.normal(size=H) / 2}
+    g = lambda q, x: exp(reduce_sum(q["v"] * act(q["w"] * x + q["b"])))
+    g.relu = name == "relu"
+    return g, p
 
 def reference(g, p):
     a, b = DOMAIN
@@ -42,14 +50,10 @@ def main(names):
     file = f"accuracy_{names[0]}"
     done = {(r["activation"], r["scale"], r["seed"]) for r in finished(file)}
     for name in names:
-        act = ACTIVATIONS[name]
         for scale in SCALES:
             for seed in range(10):
                 if (name, scale, seed) in done: continue
-                rng = np.random.default_rng([seed, 1])
-                p = {"w": rng.normal(size=H) * scale, "b": rng.uniform(-np.pi, np.pi, H), "v": rng.normal(size=H) / 2}
-                g = lambda q, x: exp(reduce_sum(q["v"] * act(q["w"] * x + q["b"])))
-                g.relu = name == "relu"
+                g, p = network(name, scale, seed)
                 Z, pull, _ = reference(g, p)
                 dZ = pull(1.)
                 flat = lambda d: np.concatenate([d[k] for k in sorted(d)])
