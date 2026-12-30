@@ -9,10 +9,12 @@ import numpy as np
 from autodidax.core.primitives import exp
 from autodidax.interpreters.chebyshev import Unresolved
 from autodidax.tools.chebyshev import chebyshev
-from experiments.integrals.common import clenshaw_curtis, save
+from experiments.integrals.common import clenshaw_curtis, finished, save
 
 def main():
+    done = {r["w"] for r in finished("tanh")}
     for w in (0.5, 1., 1.5, 2., 2.5, 3., 3.5, 4., 6.):
+        if w in done: continue
         row = {"w": w, "largest": np.exp(8 * w)}
         bottom = chebyshev(lambda x: 1. + exp(2. * w * x), (-4., 4.))
         xs = np.linspace(-4, 0, 201)
