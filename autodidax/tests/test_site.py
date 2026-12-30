@@ -1,4 +1,5 @@
 """The playground on the site: every interpreter, on every example."""
+import functools
 import importlib.util
 import json
 import pathlib
@@ -19,8 +20,10 @@ def load(name):
 playground, build = load("playground"), load("build")
 
 EXAMPLES = {e["title"]: e for e in build.examples()}
-OPTIONS = {"order": 4, "rank": 3, "noise": 0.3, "algebra": "MIN_PLUS", "temperature": 1.}
+OPTIONS = {"order": 4, "rank": 3, "noise": 0.3, "algebra": "MIN_PLUS", "temperature": 1.,
+           "reach": 3., "digits": 50, "format": "FLOAT16", "radius": 0.1, "domain": "any", "changes": 1}
 
+@functools.cache
 def interpret(code, interpreter, of_gradient=False, **options):
     out = playground.interpret(EXAMPLES[code]["code"] if code in EXAMPLES else code, interpreter,
                                {**OPTIONS, **options}, of_gradient)
@@ -33,6 +36,12 @@ NOT_FOR = {
     ("Paths in a graph", "uncertainty"),
     ("Energy of a spring", "taylor"), ("Energy of a spring", "ito"),
     ("Picture", "gradient"), ("Picture", "taylor"), ("Picture", "ito"),
+    # no finite numbers, or no bound
+    ("Paths in a graph", "exact"), ("Paths in a graph", "precision"), ("Paths in a graph", "affine"),
+    ("Cancellation", "affine"), ("Chaos", "affine"), ("Chaos", "rounding"),
+    # a pole, a polynomial of degree 2^60, or more than one number
+    *((title, "chebyshev") for title in EXAMPLES if title not in ("Neural network", "Polynomial", "Waves", "Loss of a classifier", "Cancellation")),
+    *((title, i) for title in ("Attention", "Spreadsheet") for i in ("gradient", "taylor", "ito")),
     *((title, "same") for title in EXAMPLES if title not in ("Polynomial", "Energy of a spring")),
 }
 
@@ -72,7 +81,13 @@ def test_every_interpreter_has_an_example_and_an_explanation():
 def test_page_has_every_interpreter():
     page = (SITE / "index.html").read_text()
     assert set(re.findall(r'name="interpreter" value="(\w+)"', page)) == set(playground.INTERPRETERS)
-    assert set(re.findall(r'<option value="(\w+)"', page)) == set(playground.ALGEBRAS)
+    values = lambda id: set(re.findall(r'<option value="(\w+)"', re.search(rf'<select id="{id}">(.*?)</select>', page, re.S)[1]))
+    assert values("algebra") == set(playground.ALGEBRAS)
+    assert values("format") == set(playground.FORMATS)
+    assert values("domain") == {"any", "positive", "negative"}
+    # and main.js sends all of the options
+    script = (SITE / "main.js").read_text()
+    assert set(re.findall(r"(\w+):", re.search(r"options: \{(.*?)\}", script, re.S)[1])) == set(OPTIONS)
 
 # --- answers
 
@@ -147,6 +162,43 @@ def test_no_gradient_where_there_is_no_function():
     out = interpret("from autodidax.core.primitives import log\nf = lambda x: log(x)\nx = 1", "gradient")
     (f, df), xs = out["plots"][0]["lines"], out["plots"][0]["xs"]
     assert all((y is None) == (dy is None) == (x <= 0) for x, y, dy in zip(xs, f["ys"], df["ys"]))
+
+def test_new_answers():
+    waves = interpret("Waves", "chebyshev")
+    assert waves["plots"][0]["xs"][0] == -1 and waves["plots"][0]["xs"][-1] == 5
+    integral = float(waves["table"]["rows"][0][1])
+    xs = np.linspace(-1, 5, 200001)
+    ys = np.sin(xs ** 2) * np.exp(-xs / 4)
+    assert integral == pytest.approx(np.sum((ys[1:] + ys[:-1]) / 2) * (xs[1] - xs[0]), abs=1e-5)
+    # sin(x^2) = 0
+    np.testing.assert_allclose([float(v) for v in waves["table"]["rows"][1][1].split(", and")[0].split(", ")],
+                               np.sqrt(np.pi * np.arange(8)), atol=1e-4)
+
+    # enough digits to see that it is not one number
+    low, high = map(float, re.findall(r"[\d.]+", interpret("Newton’s method", "affine")["answer"]))
+    assert low < 2 ** 0.5 < high < low + 1e-5
+    assert interpret("Polynomial", "exact", digits=10)["answer"] == "11.0000000000"
+    assert interpret("Chaos", "exact")["answer"][:12] != str(float(interpret("Chaos", "value")["answer"]))[:12]
+
+    out = interpret("Cancellation", "precision")
+    assert "The worst part is b = 1 " in out["note"] or "cos(x)" in out["note"]
+    assert interpret("Cancellation", "precision", format="FLOAT8")["answer"] == "0 instead of 0.499896"
+    assert "no difference" in interpret("def f(x): return x + 1\nx = 1", "precision")["note"]
+
+    assert interpret("Loss of a classifier", "convexity")["answer"] == "f is convex"
+    assert interpret("Polynomial", "convexity")["poor"]
+    assert interpret("Polynomial", "convexity", domain="positive")["answer"] == "f is convex for x ≥ 0"
+    assert interpret("Attention", "symmetry")["answer"] == "f is odd, and reorders with the input"
+
+def test_incremental():
+    out = interpret("Spreadsheet", "incremental")
+    share = re.fullmatch(r"(\S+) of (\S+) operations .*", out["answer"])
+    assert int(share[1]) < 20 < 1000 < int(share[2].replace(",", ""))
+    rows = [row[1] for row in out["steps"]["rows"]]
+    assert rows[0] == "1 of 720" and rows[-1] in ("1 of 10", "0 of 10")
+    counts = [int(interpret("Spreadsheet", "incremental", changes=n)["answer"].split(" of ")[0].replace(",", "")) for n in (1, 5, 20)]
+    assert counts == sorted(set(counts))
+    assert interpret("Neural network", "incremental")["poor"] is False
 
 # --- step by step
 

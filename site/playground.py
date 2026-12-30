@@ -15,10 +15,16 @@ import autodidax.utils
 from autodidax.core.primitives import bind
 from autodidax.interpreters.flops import count_flops
 from autodidax.interpreters.ito import ito_diff
-from autodidax.tools.analysis import degree, flops_by_primitive
+from autodidax.tools.affine import affine
+from autodidax.tools.analysis import convexity, degree, flops_by_primitive, symmetry
+from autodidax.tools.chebyshev import Unresolved, chebyshev
 from autodidax.tools.error import err
+from autodidax.tools.exact import Undecided, exact
+from autodidax.tools.incremental import incremental
 from autodidax.tools.jaxprog import make_jaxpr
 from autodidax.tools.lowrank import lowrank
+from autodidax.tools.precision import (
+    BFLOAT16, FLOAT8, FLOAT8_E4M3, FLOAT16, FLOAT32, blame, low_precision)
 from autodidax.tools.semiring import (
     BOOLEAN, INTEGERS_MOD, MAX_TIMES, MIN_PLUS, POLYNOMIALS, REAL, SOFTMIN, same_polynomial, semiring, variables)
 from autodidax.tools.taylor import taylor
@@ -86,6 +92,11 @@ class Program:
 
 def finite(x): return [float(v) if np.isfinite(v) else None for v in np.ravel(np.asarray(x, float))]
 def number(x): return f"{float(x):.6g}"
+def apart(x, y):
+    """both of them, with enough digits to see the difference"""
+    x, y = float(x), float(y)
+    digits = next((n for n in range(6, 17) if f"{x:.{n}g}" != f"{y:.{n}g}"), 6)
+    return f"{x:.{digits}g}", f"{y:.{digits}g}"
 
 def describe(x):
     x = np.asarray(x)
@@ -235,8 +246,48 @@ def step_semiring(P, S, o):
         return text if len(text) < 90 else text[:88] + "…"
     return S.table(f"Value in {o['algebra']}", list(map(show, semiring(S.f, ALGEBRAS[o["algebra"]][0](o))(*elements))))
 
+def interval(lo, hi): return " to ".join(apart(lo, hi))
+
+def step_affine(P, S, o):
+    r = float(o["radius"])
+    better, plain = affine(S.f, r)(*P.args)[1], err(S.f, r)(*P.args)[1]
+    pair = lambda b: interval(S.one(b[0]), S.one(b[1]))
+    return S.table(("Remembering", "Plain interval"), [(pair(a), pair(b)) for a, b in zip(better, plain)])
+
+def blame_once(P, o):
+    """it is a lot of work, and used twice"""
+    if not hasattr(P, "blame"): P.blame = blame(P.f, FORMATS[o["format"]])(*P.args)
+    return P.blame
+
+def step_precision(P, S, o):
+    format = FORMATS[o["format"]]
+    parts = {id(eqn): b for eqn, b in zip(S.jaxpr.eqns, blame_once(P, o)[2:])}
+    return S.table(("Value", "Rounded", "Error if only this rounds"), [
+        (*apart(S.one(x), S.one(y)), f"{parts[id(eqn)].alone:.2g}")
+        for x, y, eqn in zip(S.f(*P.args), low_precision(S.f, format)(*P.args), S.eqns)])
+
+def step_exact(P, S, o):
+    show = lambda y: y.decimals(16) if hasattr(y, "decimals") else str(y)
+    full = lambda x: f"{x:.16f}" if isinstance(x, np.floating) else str(x)
+    return S.table(("Floating point", "Exact"), [(full(S.one(x)), show(S.one(y))) for x, y in zip(S.f(*P.args), exact(S.f)(*P.args))])
+
+def step_convexity(P, S, o):
+    def sign(c): return "zero" if np.all(c.nonneg & c.nonpos) else "≥ 0" if np.all(c.nonneg) else "≤ 0" if np.all(c.nonpos) else "any"
+    return {**S.table(("Curvature", "Sign"), [(str(c), sign(c)) for c in convexity(S.f, domain_of(P, o))(*P.args)]), "caption": ""}
+
+def step_symmetry(P, S, o): return {**S.table(f"If {P.names[0]} changes", list(map(str, symmetry(S.f)(*P.args)))), "caption": ""}
+
+def step_incremental(P, S, o):
+    run, _ = change_and_rerun(P, o)
+    changed = {id(eqn): c for eqn, c in zip(S.jaxpr.eqns, run.changed)}
+    return {**S.table("Results that changed", [f"{changed[id(eqn)].sum():,} of {changed[id(eqn)].size:,}" for eqn in S.eqns]), "caption": ""}
+
+def step_chebyshev(P, S, o): return S.table("Degree", [str(s.degree) for s in chebyshev(S.f, around(P, o))])
+
 STEPS = {"value": step_value, "gradient": step_gradient, "taylor": step_taylor, "lowrank": step_lowrank, "semiring": step_semiring,
-         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "units": step_units, "cost": step_cost, "degree": step_degree}
+         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "units": step_units, "cost": step_cost, "degree": step_degree,
+         "affine": step_affine, "precision": step_precision, "exact": step_exact, "convexity": step_convexity,
+         "symmetry": step_symmetry, "incremental": step_incremental, "chebyshev": step_chebyshev}
 
 # --- interpreters: (program, options) -> a dictionary, that main.js knows how to show
 
@@ -495,10 +546,172 @@ def same(P, o):
             "answer": f"Yes, {P.label} and g are the same polynomial" if yes else f"No, {P.label} and g are different",
             "note": "Compared at a random point, with exact arithmetic modulo a prime.", **at_random_point(P, g)}
 
+def only_finite(P):
+    y = P.evaluate()
+    if not np.all(np.isfinite(y)): raise Unsuitable("There are infinite or undefined numbers in the output of this program.")
+    return y
+
+def better_intervals(P, o):
+    r = float(o["radius"])
+    y, (lo, hi) = affine(P.f, r)(*P.args)
+    plain_lo, plain_hi = err(P.f, r)(*P.args)[1]
+    if not np.all(np.isfinite([lo, hi])): raise Unsuitable(f"There is no bound on the output, if the input can be off by {number(r)}. Something could be infinite or undefined.")
+    width, plain = np.max(np.subtract(hi, lo)), np.max(np.subtract(plain_hi, plain_lo))
+    one = np.shape(y) == ()
+    out = {"call": f"affine({P.label}, radius={number(r)})({P.inputs})",
+           "answer": "Between " + " and ".join(apart(lo, hi)) if one else f"Every number is known up to ± {number(width / 2)}",
+           "note": f"This is certain, if each number of the input is off by at most {number(r)}. "
+                   + (f"A plain interval would be {plain / width:.2g} times as wide." if np.isfinite(plain) and plain > 1.001 * width > 0
+                      else "A plain interval would be infinite." if not np.isfinite(plain) else "A plain interval is just as good here."),
+           "pictures": pictures(output=y, uncertainty=np.subtract(hi, lo) / 2)}
+    if P.one_number and one:
+        xs = P.axis(41)
+        bounds = [affine(P.f, r)(x)[1] for x in xs]
+        widths = np.array([np.subtract(*err(P.f, r)(x)[1][::-1]) for x in xs], float)
+        lows, highs = np.array(bounds, float).T
+        out["plots"] = [
+            plot(P, xs, line(P.label, P.curve(n=41), 1), y=y, band={"name": "certainly in here", "low": finite(lows), "high": finite(highs), "slot": 1}),
+            plot(P, xs, line("width, remembering the source", highs - lows, 1), line("width of a plain interval", widths, 2), log=True)]
+    return out
+
+FORMATS = {"FLOAT8": FLOAT8, "FLOAT8_E4M3": FLOAT8_E4M3, "FLOAT16": FLOAT16, "BFLOAT16": BFLOAT16, "FLOAT32": FLOAT32}
+
+def precision(P, o):
+    y, format = only_finite(P), FORMATS[o["format"]]
+    low = np.asarray(low_precision(P.f, format)(*P.args))
+    error = np.max(np.abs(low - y))
+    parts = blame_once(P, o)
+    S = Steps(P)
+    labels = {id(eqn): label for eqn, label in zip(S.eqns, S.labels)}
+    names = [f"rounding the input{'s' if len(P.args) > 1 else ''}", "rounding the constants", *(labels.get(id(eqn)) for eqn in S.jaxpr.eqns)]
+    worst = max(range(len(parts)), key=lambda i: parts[i].alone)
+    answer = " instead of ".join(apart(low, y)) if y.shape == () else f"Off by {error:.2g} at most" if np.isfinite(error) else "Some numbers are infinite or undefined"
+    note = "Every result is rounded to the nearest number that this format has. "
+    if parts[worst].alone > 0: note += f"The worst part is {names[worst]}: if only that rounds, the answer is already off by {parts[worst].alone:.2g}."
+    else: note += "That makes no difference here."
+    out = {"call": f"low_precision({P.label}, {o['format']})({P.inputs})", "answer": answer, "note": note,
+           "pictures": pictures(exact=y, rounded=low, difference=low - y)}
+    if P.one_number and y.shape == ():
+        ys = P.curve(n=161)
+        rounded = np.array([float(low_precision(P.f, format)(x)) for x in P.axis(161)])
+        out["plots"] = [plot(P, P.axis(161), line(P.label, ys, 1), line("rounded", rounded, 2, fit=False), y=y),
+                        plot(P, P.axis(161), line("error", np.abs(rounded - ys), 1), log=True)]
+    return out
+
+def exact_numbers(P, o):
+    y, n = only_finite(P), int(o["digits"])
+    try: out = exact(P.f)(*P.args)
+    except (Undecided, OverflowError, ZeroDivisionError, ValueError) as e: raise Unsuitable(f"This can’t be computed exactly: {e}")
+    if y.dtype == bool: return {"call": f"exact({P.label})({P.inputs})", "answer": describe(np.asarray(out)), "note": "Without any rounding."}
+    first, approximate = np.asarray(out, object).ravel()[0], float(np.ravel(y)[0])
+    try:
+        digits = first.decimals(n)
+        errors = [abs(float(e - float(v))) for e, v in zip(np.ravel(np.asarray(out, object))[:64], np.ravel(y)[:64])]
+    except (Undecided, OverflowError, ValueError) as e: raise Unsuitable(f"This can’t be computed exactly: {e}")
+    result = {"call": f"exact({P.label})({P.inputs}){'.ravel()[0]' if y.shape else ''}.decimals({n})", "answer": digits,
+              "note": f"{'The first number of the output. ' if y.shape else ''}Every digit is right, and the last one is rounded. Ordinary floating point numbers give {approximate!r}, which is off by {errors[0]:.1e}."}
+    if P.one_number and y.shape == ():
+        def error(x):
+            # far away numbers can have more digits than fit on this page
+            v = float(P.f(x))
+            if not np.isfinite(v) or abs(v) > 1e100: return np.nan
+            try: return abs(float(exact(P.f)(x) - v))
+            except (Undecided, OverflowError, ZeroDivisionError, ValueError): return np.nan
+        result["plots"] = [plot(P, P.axis(61), line("what floating point gets wrong", [error(x) for x in P.axis(61)], 1), log=True)]
+    return result
+
+def domain_of(P, o): return (None if o["domain"] == "any" else o["domain"],) * len(P.args)
+
+def convex(P, o):
+    c = convexity(P.f, domain_of(P, o))(*P.args)
+    where = {"any": "", "positive": f" for {P.inputs} ≥ 0", "negative": f" for {P.inputs} ≤ 0"}[o["domain"]]
+    call = f"convexity({P.label}{'' if o['domain'] == 'any' else ', ' + repr(domain_of(P, o))})({P.inputs})"
+    notes = {"convex": "Convex means shaped like a bowl. So walking down always leads to the lowest point, and you can’t get stuck halfway.",
+             "concave": "Concave means shaped like a hill. So walking up always leads to the highest point.",
+             "affine": "It is a straight line or a flat plane. That is both convex and concave."}
+    out = {"call": call, "answer": f"{P.label} is {c}{where}", "note": f"This is a proof, for all inputs{where}. {notes.get(str(c), '')}"}
+    if str(c) == "unknown":
+        out.update(answer=f"No proof that {P.label} is convex or concave{where}", poor=True,
+                   note="It may be neither. Or it is, but these rules are not enough to see it.")
+    y = P.evaluate()
+    if P.one_number and y.shape == (): out["plots"] = [plot(P, P.axis(241), line(P.label, P.curve(n=241), 1), y=y)]
+    return out
+
+def symmetries(P, o):
+    y, name = P.evaluate(), P.names[0]
+    rows = [[n, str(symmetry(P.f, i)(*P.args))] for i, n in enumerate(P.names)]
+    s = symmetry(P.f)(*P.args)
+    facts = s.facts()
+    out = {"call": f"symmetry({P.label})({P.inputs})", "answer": f"{P.label} " + ", and ".join(("is " if f[:4] in ("even", "odd", "homo", "zero") else "") + f for f in facts) if facts else "No symmetry found",
+           "note": f"This is a proof, for all values of {name}. Even means that f(−x) = f(x), and odd that f(−x) = −f(x). Homogeneous of degree k means that an input that is c times as large, gives an output that is cᵏ times as large.",
+           "poor": not facts}
+    if len(rows) > 1: out["table"] = {"columns": ["If only this changes", "then the output"], "rows": rows}
+    if P.args[0].ndim and y.size > 6:
+        reversed_input = (P.args[0][::-1], *P.args[1:])
+        out["pictures"] = pictures(**{name: P.args[0], "output": y, f"output for {name} upside down": P.f(*reversed_input)})
+    elif P.one_number and y.shape == ():
+        out["plots"] = [plot(P, P.axis(241), line(P.label, P.curve(n=241), 1), y=y)]
+    return out
+
+def change_and_rerun(P, o):
+    x = np.array(P.args[0])
+    possible = np.flatnonzero(np.isfinite(x))
+    where = np.random.default_rng(0).permutation(possible)[:int(o["changes"])]
+    run = incremental(P.f)
+    run(*P.args)
+    x.reshape(-1)[where] += 1.
+    y = run(x, *P.args[1:])
+    return run, (x, y)
+
+def only_changes(P, o):
+    before = P.evaluate()
+    run, (x, y) = change_and_rerun(P, o)
+    n = int(np.sum(x != P.args[0]))
+    changed = np.asarray(before != y) & ~(np.isnan(np.asarray(before, float)) & np.isnan(np.asarray(y, float)))
+    share = run.operations / run.total if run.total else 0.
+    return {"call": f"run = incremental({P.label}); run({P.inputs}); run(new {P.names[0]}{', …' if len(P.args) > 1 else ''})",
+            "answer": f"{run.operations:,} of {run.total:,} operations ({100 * share:.0f}%)",
+            "note": f"That is what it takes to run it again, after {'one number' if n == 1 else f'{n} numbers'} of {P.names[0]} changed. The answer is the same as when you start over.",
+            "pictures": pictures(**{f"changes in {P.names[0]}": (x != P.args[0]).astype(float), "changes in the output": changed.astype(float)}),
+            "poor": share == 1. and P.args[0].size > n}
+
+def around(P, o):
+    x, r = float(P.args[0]), float(o["reach"])
+    return x - r, x + r
+
+def whole_function(P, o):
+    y = P.evaluate()
+    if not P.one_number or y.shape != (): raise Unsuitable("For this page, that needs one number in and one number out.")
+    a, b = around(P, o)
+    try: s = chebyshev(P.f, (a, b))
+    except Unresolved as e: raise Unsuitable(f"There is no polynomial that is close enough. {str(e)[0].upper()}{str(e)[1:]}")
+    (x0, y0), (x1, y1) = s.extremes()
+    if not np.any(s.coeffs): roots = "everywhere"
+    else:
+        found = s.roots()
+        roots = ", ".join(map(number, found[:8])) + (f", and {len(found) - 8} more" if len(found) > 8 else "") if len(found) else "none"
+    xs = np.linspace(a, b, 241)
+    size = np.abs(s.coeffs)
+    result = {"call": f"s = chebyshev({P.label}, ({number(a)}, {number(b)}))", "answer": f"One polynomial of degree {s.degree}",
+              "note": f"This is {P.label}, for every {P.names[0]} between {number(a)} and {number(b)}, with about 13 correct digits. {P.label} was called only once. The rest follows from the polynomial.",
+              "table": {"columns": ["From the polynomial", ""], "rows": [
+                  ["s.integral()", number(s.integral())], ["s.roots()", roots],
+                  ["lowest point", f"{number(y0)}, at {P.names[0]} = {number(x0)}"], ["highest point", f"{number(y1)}, at {P.names[0]} = {number(x1)}"]]},
+              "plots": [plot(P, xs, line("the polynomial", s(xs), 1), line("its derivative", s.derivative()(xs), 2), y=y)]}
+    if s.degree > 3:
+        result["plots"].append({"xs": list(range(len(size))), "xLabel": "degree of the term", "log": True, "marker": None,
+                                "lines": [line("size of the coefficient", size, 1)]})
+    return result
+
 INTERPRETERS = {
-    "value": value, "gradient": gradient, "taylor": taylor_series, "lowrank": low_rank, "semiring": other_algebra,
-    "rounding": rounding, "uncertainty": uncertainty, "ito": random_walk, "units": check_units,
-    "cost": cost, "degree": polynomial_degree, "same": same, "program": program,
+    # something else instead of numbers
+    "value": value, "gradient": gradient, "taylor": taylor_series, "chebyshev": whole_function, "semiring": other_algebra, "ito": random_walk,
+    # how wrong is the answer?
+    "exact": exact_numbers, "rounding": rounding, "precision": precision, "affine": better_intervals, "uncertainty": uncertainty, "lowrank": low_rank,
+    # what is true for all inputs?
+    "degree": polynomial_degree, "convexity": convex, "symmetry": symmetries, "same": same, "units": check_units,
+    # what does it do?
+    "program": program, "cost": cost, "incremental": only_changes,
 }
 
 def explain(e):

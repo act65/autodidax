@@ -32,8 +32,14 @@ What's something silly we could do with this tool?
 | `tools.jaxprog` | `make_jaxpr(f, *example_args)` |
 | `tools.taylor` | `taylor(f, order)`, `derivatives(f, order)`, `jet(f, *series)`: truncated power series |
 | `tools.analysis` | `flops(f)`: count operations. `degree(f)`: is it linear, quadratic, ...? Without running it |
+| | `convexity(f)`: prove that `f` is convex or concave. `symmetry(f)`: even, odd, homogeneous, or unchanged when you reorder the input? |
 | `tools.units` | `units(f)(3. * m, 2. * s)`: check units of measurement |
 | `tools.error` | `err(f)`: bounds on the numerical error (interval arithmetic) |
+| `tools.affine` | `affine(f, radius)`: the same, but it remembers where each error came from. So `x - x` is exactly 0 |
+| `tools.precision` | `low_precision(f, FLOAT16)`: round after every operation. `blame(f, FLOAT16)`: which operation ruins the answer? |
+| `tools.exact` | `exact(f)`: real numbers without rounding errors, with as many digits as you ask for |
+| `tools.chebyshev` | `chebyshev(f, (a, b))`: run `f` for every `x` at once. Then integrate it, or find its roots |
+| `tools.incremental` | `incremental(f)`: call it again, and only what depends on the changes is computed |
 | `tools.variance` | `var(f)`: first order propagation of variance |
 | `tools.semiring` | `semiring(f, R)`: evaluate with another + and ×. `tropical(f)` is `semiring(f, MIN_PLUS)` |
 | | `same_polynomial(f, g)(*args)`: do two programs compute the same polynomial? |
@@ -93,6 +99,51 @@ They fail until every interpreter has a rule for it.
 
     pip install -e .[test]
     pytest
+
+## What can you know about a program?
+
+```python
+import numpy as np
+from autodidax.core.primitives import cos, exp, log, reduce_sum, sin
+from autodidax.tools.affine import affine
+from autodidax.tools.analysis import convexity, symmetry
+from autodidax.tools.chebyshev import chebyshev
+from autodidax.tools.exact import exact
+from autodidax.tools.incremental import incremental
+from autodidax.tools.precision import FLOAT16, blame, low_precision
+
+# proofs, that hold for all inputs
+X = np.random.default_rng(0).normal(size=(20, 3))
+str(convexity(lambda w: reduce_sum(log(1. + exp(X @ w))))(np.zeros(3)))   # 'convex'
+str(symmetry(lambda x: sin(x) * x ** 2)(1.))                              # 'odd'
+
+# (1 - cos(x)) / x^2 is close to 0.5
+f = lambda x: (1. - cos(x)) / x ** 2
+f(1e-8)                             # 0.0
+exact(f)(1e-8).decimals(30)         # '0.499999999999999995833333333333'
+low_precision(f, FLOAT16)(0.05)     # 0.586
+max(blame(f, FLOAT16)(0.05), key=lambda b: b.alone).operation   # 'cos'
+
+# Newton's method ends up at the square root of 2, for every start between 1.2 and 1.8
+def newton(x):
+    for _ in range(4): x = x / 2. + 1. / x
+    return x
+affine(newton, radius=0.3)(1.5)[1]  # (1.4142135623729402, 1.4142135623735468)
+
+# one run, for every x between 0 and 10
+s = chebyshev(lambda x: sin(x) * exp(-x / 5.), (0, 10))
+s.integral(), s.roots()             # 1.0849, and [0, 3.1416, 6.2832, 9.4248]
+
+run = incremental(lambda x: reduce_sum(sin(x @ X.T), 1))
+x = np.ones((100, 3))
+run(x)
+x[7] = 0.
+run(x)
+run.operations, run.total           # 139, instead of 13900
+```
+
+These can also be applied to `grad(f)`. The other way around does not work for those that compute with something
+other than numpy (`exact`, `affine`, `low_precision`, `chebyshev`, `lowrank` and `err`). They have to be the innermost.
 
 ## Site
 

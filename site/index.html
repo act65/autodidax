@@ -30,19 +30,46 @@
   <h2 id="meaning-title">What does it mean?</h2>
   <fieldset id="interpreters">
     <legend class="visually-hidden">Interpreter</legend>
-    <label><input type="radio" name="interpreter" value="value"><span>Value</span></label>
-    <label><input type="radio" name="interpreter" value="gradient"><span>Gradient</span></label>
-    <label><input type="radio" name="interpreter" value="taylor"><span>Taylor series</span></label>
-    <label><input type="radio" name="interpreter" value="lowrank"><span>Low rank matrices</span></label>
-    <label><input type="radio" name="interpreter" value="semiring"><span>Another + and ×</span></label>
-    <label><input type="radio" name="interpreter" value="rounding"><span>Rounding error</span></label>
-    <label><input type="radio" name="interpreter" value="uncertainty"><span>Uncertain input</span></label>
-    <label><input type="radio" name="interpreter" value="ito"><span>Random walk</span></label>
-    <label><input type="radio" name="interpreter" value="units"><span>Units</span></label>
-    <label><input type="radio" name="interpreter" value="cost"><span>Cost</span></label>
-    <label><input type="radio" name="interpreter" value="degree"><span>Degree</span></label>
-    <label><input type="radio" name="interpreter" value="same"><span>Same as g?</span></label>
-    <label><input type="radio" name="interpreter" value="program"><span>Program</span></label>
+    <div class="group" role="group" aria-labelledby="group-0">
+      <p id="group-0">Replace the numbers</p>
+      <div>
+        <label><input type="radio" name="interpreter" value="value"><span>Value</span></label>
+        <label><input type="radio" name="interpreter" value="gradient"><span>Gradient</span></label>
+        <label><input type="radio" name="interpreter" value="taylor"><span>Taylor series</span></label>
+        <label><input type="radio" name="interpreter" value="chebyshev"><span>Whole function</span></label>
+        <label><input type="radio" name="interpreter" value="semiring"><span>Another + and ×</span></label>
+        <label><input type="radio" name="interpreter" value="ito"><span>Random walk</span></label>
+      </div>
+    </div>
+    <div class="group" role="group" aria-labelledby="group-1">
+      <p id="group-1">How wrong is it?</p>
+      <div>
+        <label><input type="radio" name="interpreter" value="exact"><span>Exact numbers</span></label>
+        <label><input type="radio" name="interpreter" value="rounding"><span>Rounding error</span></label>
+        <label><input type="radio" name="interpreter" value="precision"><span>Low precision</span></label>
+        <label><input type="radio" name="interpreter" value="affine"><span>Better intervals</span></label>
+        <label><input type="radio" name="interpreter" value="uncertainty"><span>Uncertain input</span></label>
+        <label><input type="radio" name="interpreter" value="lowrank"><span>Low rank matrices</span></label>
+      </div>
+    </div>
+    <div class="group" role="group" aria-labelledby="group-2">
+      <p id="group-2">What is always true?</p>
+      <div>
+        <label><input type="radio" name="interpreter" value="degree"><span>Degree</span></label>
+        <label><input type="radio" name="interpreter" value="convexity"><span>Convexity</span></label>
+        <label><input type="radio" name="interpreter" value="symmetry"><span>Symmetry</span></label>
+        <label><input type="radio" name="interpreter" value="same"><span>Same as g?</span></label>
+        <label><input type="radio" name="interpreter" value="units"><span>Units</span></label>
+      </div>
+    </div>
+    <div class="group" role="group" aria-labelledby="group-3">
+      <p id="group-3">What does it do?</p>
+      <div>
+        <label><input type="radio" name="interpreter" value="program"><span>Program</span></label>
+        <label><input type="radio" name="interpreter" value="cost"><span>Cost</span></label>
+        <label><input type="radio" name="interpreter" value="incremental"><span>Only what changed</span></label>
+      </div>
+    </div>
   </fieldset>
   <div id="options">
     <label data-for="taylor">Order <output></output><input id="order" type="range" min="0" max="16" step="1" value="4"></label>
@@ -59,6 +86,26 @@
       </select>
     </label>
     <label data-for="semiring" data-algebra="SOFTMIN">Temperature <output></output><input id="temperature" type="range" min="-1.3" max="1.3" step="0.02" value="0"></label>
+    <label data-for="chebyshev">From x minus this, to x plus this <output></output><input id="reach" type="range" min="0.5" max="10" step="0.5" value="3"></label>
+    <label data-for="exact">Digits after the point <output></output><input id="digits" type="range" min="10" max="500" step="10" value="50"></label>
+    <label data-for="precision">Format
+      <select id="format">
+        <option value="FLOAT32">float32, about 7 digits</option>
+        <option value="FLOAT16" selected>float16, about 3 digits</option>
+        <option value="BFLOAT16">bfloat16, 2 digits but a large range</option>
+        <option value="FLOAT8_E4M3">float8 with 3 bits for the digits</option>
+        <option value="FLOAT8">float8 with 2 bits for the digits</option>
+      </select>
+    </label>
+    <label data-for="affine">The input can be off by <output></output><input id="radius" type="range" min="0.01" max="0.5" step="0.01" value="0.1"></label>
+    <label data-for="convexity">The inputs are
+      <select id="domain">
+        <option value="any">any numbers</option>
+        <option value="positive">0 or more</option>
+        <option value="negative">0 or less</option>
+      </select>
+    </label>
+    <label data-for="incremental">Numbers that change <output></output><input id="changes" type="range" min="1" max="20" step="1" value="1"></label>
     <label class="check"><input id="of-gradient" type="checkbox"> Apply it to <code>grad(f)</code> instead of <code>f</code></label>
   </div>
 
@@ -89,10 +136,10 @@
       <p>The coefficient number k is the k-th derivative, divided by k factorial. You could also get those with <code>grad(grad(…))</code>, but that becomes expensive quickly.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the coefficients, one by one</td></tr><tr><td><code>x * y</code></td><td>multiply the polynomials: coefficient k is x₀y<sub>k</sub> + x₁y<sub>k−1</sub> + … + x<sub>k</sub>y₀</td></tr><tr><td><code>sin(x)</code></td><td>each coefficient follows from the lower ones, because sin(x)′ = cos(x) x′</td></tr></tbody></table>
     </article>
-    <article data-for="lowrank" hidden>
-      <p>A matrix is a sum of simple matrices, each of them a column times a row. This keeps only the k largest ones, which gives the closest matrix of rank k. It stores the columns and rows, and not the matrix, so a product is much less work.</p>
-      <p>It also carries a bound on the error: everything that was cut off, and what later operations can make of that in the worst case. So the bound is safe, but often pessimistic. The errors in the figure are for the whole result, as the root of the sum of squares.</p>
-      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>A @ B</code></td><td>multiply the thin factors. The error is at most err(A) |B| + |A| err(B) + err(A) err(B)</td></tr><tr><td><code>A + B</code></td><td>the ranks add up, so cut it back to k. What is cut off is added to the error</td></tr><tr><td><code>sin(A)</code></td><td>this needs the full matrix, and then cuts it back. The error grows at most by the largest slope of sin</td></tr></tbody></table>
+    <article data-for="chebyshev" hidden>
+      <p>Here a number is a whole function: the value for every <code>x</code> in an interval, at once. It is stored as a polynomial. Not as a sum of powers, but as a sum of Chebyshev polynomials, which are waves that fit the interval. For a smooth function the terms get small very fast, so a few dozen are enough for 13 digits. You can see that in the last figure.</p>
+      <p>Integrals, slopes and roots of a polynomial are easy. So those of <code>f</code> are easy too. It does not work if there is a kink or a pole, because then the terms don’t get small. This idea comes from <a href="https://www.chebfun.org">Chebfun</a>.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the coefficients</td></tr><tr><td><code>x * y</code></td><td>multiply the polynomials. The degrees add up, and terms that are too small are dropped</td></tr><tr><td><code>sin(x)</code></td><td>take the sine in some points and draw a polynomial through them. Use twice as many points, until the last terms are zero</td></tr></tbody></table>
     </article>
     <article data-for="semiring" hidden>
       <p>The program asks for + and ×, and this gives it something else. That works if the replacements follow the same laws, most of all a × (b + c) = a × b + a × c. For example, min and + do: a + min(b, c) = min(a + b, a + c).</p>
@@ -100,45 +147,80 @@
       <p>Subtraction, <code>sin</code> and <code>exp</code> have no meaning in most of these, so a neural network is undefined.</p>
       <table class="rules"><thead><tr><th>Algebra</th><th>x + y means</th><th>x × y means</th></tr></thead><tbody><tr><td>(min, +)</td><td>min(x, y)</td><td>x + y</td></tr><tr><td>(soft min, +)</td><td>−T log(exp(−x/T) + exp(−y/T))</td><td>x + y</td></tr><tr><td>(max, ×)</td><td>max(x, y)</td><td>x y</td></tr><tr><td>(+, ×)</td><td>x + y</td><td>x y</td></tr><tr><td>(or, and)</td><td>x or y</td><td>x and y</td></tr><tr><td>Polynomials</td><td>add the polynomials</td><td>multiply the polynomials</td></tr></tbody></table>
     </article>
+    <article data-for="ito" hidden>
+      <p>Each number becomes something that moves in time, with a drift (its average direction) and a diffusion (how much it shakes). The input only shakes: its drift is 0, and its diffusion is 1.</p>
+      <p>In ordinary calculus you can ignore the square of a small step. Here you can’t. In a short time dt, a random walk moves by about √dt, and the square of that is dt again. So every product and every curve adds some drift. This is Itô’s lemma, which is used for stock prices and for particles in a fluid.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the drifts, and add the diffusions</td></tr><tr><td><code>x * y</code></td><td>drift: x × drift(y) + y × drift(x) + diffusion(x) × diffusion(y)</td></tr><tr><td><code>sin(x)</code></td><td>drift: cos(x) × drift(x) − ½ sin(x) × diffusion(x)²</td></tr></tbody></table>
+    </article>
+    <article data-for="exact" hidden>
+      <p>A number is not a list of digits here, but the recipe that made it. If you ask for digits, it runs the recipe with intervals. Is the interval at the end too wide? Then it starts again, with twice as many bits. So there are still rounding errors, but you never see them.</p>
+      <p>One thing is impossible: to find out that two numbers are equal. If the first 1000 digits are the same, the next one could still differ. So <code>if x > y</code> gives up at some point, except for fractions. In your program, <code>0.1</code> means exactly 1/10.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>for n bits, ask x and y for a bit more than n bits</td></tr><tr><td><code>x * y</code></td><td>the same, and more if x or y is large</td></tr><tr><td><code>sin(x)</code></td><td>subtract multiples of π, and add up the Taylor series until the terms are too small</td></tr></tbody></table>
+    </article>
     <article data-for="rounding" hidden>
       <p>Each number becomes an interval, that certainly contains the exact answer. The ends of the interval are computed with rounding too, so each of them is moved a tiny step outwards.</p>
-      <p>It is careful, and sometimes too careful. It does not know that both sides of <code>x - x</code> are the same number, so it does not find exactly 0.</p>
+      <p>It is careful, and sometimes too careful. It does not know that both sides of <code>x - x</code> are the same number, so it does not find exactly 0. “Better intervals” does.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>from low + low, to high + high</td></tr><tr><td><code>x * y</code></td><td>the smallest and the largest of the four products of the ends</td></tr><tr><td><code>sin(x)</code></td><td>the lowest and the highest value of sin on the interval</td></tr></tbody></table>
+    </article>
+    <article data-for="precision" hidden>
+      <p>Neural networks often use numbers of 16 or 8 bits, because those are faster and take less memory. This rounds the result of every operation to such a format. A number then has 2 or 3 good digits, or even less, and it becomes infinite much sooner.</p>
+      <p>Which operation is to blame? To find out, it runs the program again for each operation, and rounds only that one. The usual suspect is a subtraction of two numbers that are almost equal: the good digits cancel, and only the errors are left.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add, and round to the nearest number of the format</td></tr><tr><td><code>x * y</code></td><td>multiply, and round</td></tr><tr><td><code>reduce_sum(x)</code></td><td>add the numbers one by one, and round each time. So in float16, 2048 + 1 = 2048</td></tr></tbody></table>
+    </article>
+    <article data-for="affine" hidden>
+      <p>A plain interval forgets where it came from. If <code>x</code> is between 1 and 2, then it thinks that <code>x - x</code> is between −1 and 1. Here a number is a middle, plus a list of errors with a name: 1.5 + 0.5 e₁. Each e is some unknown number between −1 and 1. If the same e shows up twice, it can cancel, so <code>x - x</code> is exactly 0.</p>
+      <p>This matters most for loops, where a plain interval gets wider at each step. (It is called affine arithmetic.) It is still careful: the true answer is always inside, also with rounding errors.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the middles, and add the errors with the same name</td></tr><tr><td><code>x * y</code></td><td>keep the part that is a straight line. The product of the two errors gets a new name</td></tr><tr><td><code>sin(x)</code></td><td>use the tangent line. The distance to the curve is an error with a new name</td></tr></tbody></table>
     </article>
     <article data-for="uncertainty" hidden>
       <p>Next to each value, this carries how strongly it depends on each input. At the end, the variance of the output is the sum over the inputs of slope² × variance.</p>
       <p>Because it carries slopes and not variances, it does know that <code>x - x</code> has no uncertainty. But it pretends that everything is a straight line, and that the inputs are independent. If the uncertainty is large, or the slope is zero, that is not good enough.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the slopes</td></tr><tr><td><code>x * y</code></td><td>y × (the slopes of x) + x × (the slopes of y)</td></tr><tr><td><code>sin(x)</code></td><td>cos(x) × (the slopes of x)</td></tr></tbody></table>
     </article>
-    <article data-for="ito" hidden>
-      <p>Each number becomes something that moves in time, with a drift (its average direction) and a diffusion (how much it shakes). The input only shakes: its drift is 0, and its diffusion is 1.</p>
-      <p>In ordinary calculus you can ignore the square of a small step. Here you can’t. In a short time dt, a random walk moves by about √dt, and the square of that is dt again. So every product and every curve adds some drift. This is Itô’s lemma, which is used for stock prices and for particles in a fluid.</p>
-      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the drifts, and add the diffusions</td></tr><tr><td><code>x * y</code></td><td>drift: x × drift(y) + y × drift(x) + diffusion(x) × diffusion(y)</td></tr><tr><td><code>sin(x)</code></td><td>drift: cos(x) × drift(x) − ½ sin(x) × diffusion(x)²</td></tr></tbody></table>
-    </article>
-    <article data-for="units" hidden>
-      <p>Each number carries its unit, such as metres per second. A mistake in a formula often shows up as units that don’t fit, and then the program stops.</p>
-      <p>Constants in the program have no unit. Only 0 fits everywhere, because 0 metres is 0 seconds. A gradient has units as well: the energy of a spring per metre is a force. Try it with <code>grad(f)</code>.</p>
-      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>both need the same unit, and the result has it too</td></tr><tr><td><code>x * y</code></td><td>multiply the units</td></tr><tr><td><code>sin(x)</code></td><td>x can’t have a unit</td></tr></tbody></table>
-    </article>
-    <article data-for="cost" hidden>
-      <p>This computes nothing. It writes down the program, looks at the shapes of the arrays, and counts how many operations it takes. So it can tell the cost of a program that is too large to run.</p>
-      <p>The gradient usually costs 2 to 4 times as much as the function, for any number of inputs. It is a rough measure: a <code>sin</code> counts as one operation, just like a +, and moving data around is free.</p>
-      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>n operations, for arrays of n numbers</td></tr><tr><td><code>sin(x)</code></td><td>n operations</td></tr><tr><td><code>A @ B</code></td><td>m p (2n − 1) operations, for an m × n matrix and an n × p matrix</td></tr></tbody></table>
+    <article data-for="lowrank" hidden>
+      <p>A matrix is a sum of simple matrices, each of them a column times a row. This keeps only the k largest ones, which gives the closest matrix of rank k. It stores the columns and rows, and not the matrix, so a product is much less work.</p>
+      <p>It also carries a bound on the error: everything that was cut off, and what later operations can make of that in the worst case. So the bound is safe, but often pessimistic. The errors in the figure are for the whole result, as the root of the sum of squares.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>A @ B</code></td><td>multiply the thin factors. The error is at most err(A) |B| + |A| err(B) + err(A) err(B)</td></tr><tr><td><code>A + B</code></td><td>the ranks add up, so cut it back to k. What is cut off is added to the error</td></tr><tr><td><code>sin(A)</code></td><td>this needs the full matrix, and then cuts it back. The error grows at most by the largest slope of sin</td></tr></tbody></table>
     </article>
     <article data-for="degree" hidden>
       <p>Each number is replaced by its degree, as a polynomial in the inputs. An input has degree 1, and a constant has degree 0. The values are gone. This is useful to know in advance: a linear program can be solved directly, and a quadratic one has a simple minimum.</p>
       <p>If this says linear, then it is linear. But it can be too careful: <code>x*x - x*x + x</code> is called quadratic, because it does not see that something cancels.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>the larger of the two degrees</td></tr><tr><td><code>x * y</code></td><td>the sum of the two degrees</td></tr><tr><td><code>sin(x)</code></td><td>not a polynomial</td></tr></tbody></table>
     </article>
+    <article data-for="convexity" hidden>
+      <p>This runs on facts, and not on numbers. For each result it keeps whether it is convex (a bowl), concave (a hill) or both (a straight line), and whether it can be negative. A few rules say how those combine. It also keeps whether the logarithm is convex, which is how it can deal with things like log(1 + exp(x)).</p>
+      <p>If it says convex, that is a proof. If it says nothing, then you know nothing: these rules don’t see that x·x·x·x is a bowl, but they do for <code>x**4</code>.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>convex, if both are</td></tr><tr><td><code>x * y</code></td><td>convex if one is a positive constant. A negative constant turns a bowl into a hill</td></tr><tr><td><code>exp(x)</code></td><td>convex, if x is</td></tr><tr><td><code>-minimum(-x, 0)</code></td><td>convex, if x is. This is a relu</td></tr><tr><td><code>sin(x)</code></td><td>nothing is known</td></tr></tbody></table>
+    </article>
+    <article data-for="symmetry" hidden>
+      <p>What happens to the output if you flip the sign of the input, make it larger, or shuffle its rows? For each result, this keeps how it reacts to those three. The order of the words does not matter to attention, for example. That is why transformers need to be told the position of each word.</p>
+      <p>What it reports is a proof, but it can miss a symmetry. Try to multiply <code>X</code> by a different number for each row, and see one disappear.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>what x and y have in common. Even + odd is neither</td></tr><tr><td><code>x * y</code></td><td>odd × odd is even. And the degrees add up</td></tr><tr><td><code>sin(x)</code></td><td>odd, if x is odd</td></tr><tr><td><code>reduce_sum(x, 0)</code></td><td>a sum over the rows does not depend on their order</td></tr></tbody></table>
+    </article>
     <article data-for="same" hidden>
       <p>This runs both programs on the same random numbers, and compares the answers. If those differ, the programs are different for sure. If they agree, it could be a coincidence, but two different polynomials of degree d agree at most at a fraction d / p of the points. Here p is about two billion, and it tries two values of p.</p>
       <p>Rounding would spoil this. So it does not use ordinary numbers, but whole numbers modulo a prime p. Those are always exact, and you can even divide by them. This is one more algebra, like those of “Another + and ×”.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add, and take the remainder after dividing by p</td></tr><tr><td><code>x * y</code></td><td>multiply, and take the remainder</td></tr><tr><td><code>sin(x)</code></td><td>does not exist, so this is only for + − × / and whole powers</td></tr></tbody></table>
     </article>
+    <article data-for="units" hidden>
+      <p>Each number carries its unit, such as metres per second. A mistake in a formula often shows up as units that don’t fit, and then the program stops.</p>
+      <p>Constants in the program have no unit. Only 0 fits everywhere, because 0 metres is 0 seconds. A gradient has units as well: the energy of a spring per metre is a force. Try it with <code>grad(f)</code>.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>both need the same unit, and the result has it too</td></tr><tr><td><code>x * y</code></td><td>multiply the units</td></tr><tr><td><code>sin(x)</code></td><td>x can’t have a unit</td></tr></tbody></table>
+    </article>
     <article data-for="program" hidden>
       <p>The input is not a number, but only a name with a type and a shape. Each operation writes down a line, and returns a new name. The result is the whole program without loops or function calls: a jaxpr.</p>
       <p>This is the first step of <code>jit</code> in JAX, which then compiles the list. And it is why <code>if x > 0</code> does not work in there: there is no number to look at. The gradient, the cost and the degree start from such a list too. Try it with <code>grad(f)</code>.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>write <code>c = add a b</code>, and return the name c</td></tr><tr><td><code>sin(x)</code></td><td>write <code>b = sin a</code>, and return the name b</td></tr></tbody></table>
+    </article>
+    <article data-for="cost" hidden>
+      <p>This computes nothing. It writes down the program, looks at the shapes of the arrays, and counts how many operations it takes. So it can tell the cost of a program that is too large to run.</p>
+      <p>The gradient usually costs 2 to 4 times as much as the function, for any number of inputs. It is a rough measure: a <code>sin</code> counts as one operation, just like a +, and moving data around is free.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>n operations, for arrays of n numbers</td></tr><tr><td><code>sin(x)</code></td><td>n operations</td></tr><tr><td><code>A @ B</code></td><td>m p (2n − 1) operations, for an m × n matrix and an n × p matrix</td></tr></tbody></table>
+    </article>
+    <article data-for="incremental" hidden>
+      <p>This works like a spreadsheet. It remembers the result of every operation. When the input changes, it follows the change through the program, and only computes the numbers that depend on it.</p>
+      <p>It also stops early. If the new result is the same as the old one, then nothing after that needs to change. That happens for example after a <code>minimum</code>, if another number is still the smallest.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>only add where x or y changed</td></tr><tr><td><code>A @ B</code></td><td>only the rows where A changed, and the columns where B changed</td></tr><tr><td><code>minimum(x, y)</code></td><td>compute it, and stop if the smallest is the same</td></tr></tbody></table>
     </article>
   </div>
   <div id="steps" hidden>

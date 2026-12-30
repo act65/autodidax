@@ -13,10 +13,11 @@ from typing import Any, List, NamedTuple
 import numpy as np
 
 from autodidax.core.primitives import (
-    add_p, mul_p, neg_p, div_p, pow_p, matmul_p, sin_p, cos_p, exp_p, log_p, bind,
+    add_p, mul_p, neg_p, div_p, pow_p, matmul_p, sin_p, cos_p, exp_p, log_p,
     reduce_sum_p, transpose_p, broadcast_p, greater_p, less_p, min_p, reduce_min_p, where_p)
+from autodidax.interpreters.abstract import interpret_abstractly
 from autodidax.interpreters.fgrad import known_zero
-from autodidax.utils.prog import Jaxpr, Var
+from autodidax.utils.prog import Jaxpr
 
 class Degree(NamedTuple):
     lo: float
@@ -69,15 +70,4 @@ def pow_degree(x, n):
 degree_rules[pow_p] = pow_degree
 
 def degrees_jaxpr(jaxpr: Jaxpr, args: List[Any]) -> List[Any]:
-    env = dict(zip(jaxpr.in_binders, args))
-    read = lambda x: env[x] if type(x) is Var else x.val
-    for eqn in jaxpr.eqns:
-        inputs = list(map(read, eqn.inputs))
-        if not any(isinstance(x, Degree) for x in inputs):
-            outs = bind(eqn.primitive, *inputs, **eqn.params)  # a constant, which we need the value of
-        elif 'jaxpr' in eqn.params:  # e.g. jit
-            outs = degrees_jaxpr(eqn.params['jaxpr'], inputs)
-        else:
-            outs = [degree_rules[eqn.primitive](*inputs, **eqn.params)]
-        env.update(zip(eqn.out_binders, outs))
-    return list(map(read, jaxpr.outs))
+    return interpret_abstractly(jaxpr, args, degree_rules, Degree)

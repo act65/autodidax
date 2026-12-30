@@ -60,7 +60,10 @@ select { font: inherit; font-size: 0.95rem; color: var(--text); background: var(
 textarea { width: 100%; display: block; resize: vertical; height: min(500px, 60vh); line-height: 1.6; font-size: 0.86rem; padding: 18px; color: var(--text); background: var(--panel); border: 1px solid transparent; border-radius: 8px; white-space: pre; overflow: auto; tab-size: 4; margin-bottom: 12px; }
 
 /* the interpreters */
-fieldset { border: 0; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+fieldset { border: 0; margin: 0 0 16px; padding: 0; display: grid; gap: 10px; min-width: 0; }
+.group { display: grid; grid-template-columns: 172px minmax(0, 1fr); align-items: baseline; }
+.group p { margin: 0; color: var(--text-2); font-size: 0.9rem; }
+.group div { display: flex; flex-wrap: wrap; gap: 6px; }
 fieldset label { cursor: pointer; position: relative; }
 fieldset input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 fieldset span { display: block; padding: 4px 11px; border: 1px solid var(--line); border-radius: 6px; font-size: 0.95rem; }
@@ -144,6 +147,9 @@ footer { padding-top: 48px; padding-bottom: 48px; color: var(--text-2); font-siz
   main { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   #program { position: static; }
   textarea { height: 380px; }
+}
+@media (max-width: 640px) {
+  .group { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 @media (max-width: 480px) {
   header, main, footer { padding-left: 16px; padding-right: 16px; }

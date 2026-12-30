@@ -45,7 +45,8 @@ const temperature = () => +(10 ** +$("temperature").value).toFixed(2);
 function question() {
   return {
     code: code.value, interpreter: chosen(), of_gradient: $("of-gradient").checked,
-    options: { order: +$("order").value, rank: +$("rank").value, noise: +$("noise").value, algebra: $("algebra").value, temperature: temperature() },
+    options: { order: +$("order").value, rank: +$("rank").value, noise: +$("noise").value, algebra: $("algebra").value, temperature: temperature(),
+      reach: +$("reach").value, digits: +$("digits").value, format: $("format").value, radius: +$("radius").value, domain: $("domain").value, changes: +$("changes").value },
   };
 }
 

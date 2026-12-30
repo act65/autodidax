@@ -1,4 +1,4 @@
-# Neural network | taylor value gradient lowrank rounding uncertainty ito cost program
+# Neural network | taylor value gradient lowrank rounding uncertainty ito cost program chebyshev exact precision affine incremental
 import numpy as np
 from autodidax.core.primitives import sin
 
