@@ -1,4 +1,4 @@
-# Neural network, 64 inputs | gradient incremental value lowrank exact rounding precision affine uncertainty cost program
+# Neural network, 64 inputs | gradient incremental value lowrank exact rounding precision affine uncertainty cost program secret
 import numpy as np
 from autodidax.core.primitives import minimum
 

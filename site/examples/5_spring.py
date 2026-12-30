@@ -1,4 +1,4 @@
-# Energy of a spring | units degree value gradient rounding uncertainty cost program exact precision affine incremental
+# Energy of a spring | units degree value gradient rounding uncertainty cost program exact precision affine incremental secret
 from autodidax.tools.units import m, s, kg, N
 
 def f(height, spring, mass, g):

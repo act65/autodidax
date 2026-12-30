@@ -46,7 +46,7 @@ function question() {
   return {
     code: code.value, interpreter: chosen(), of_gradient: $("of-gradient").checked,
     options: { order: +$("order").value, rank: +$("rank").value, noise: +$("noise").value, algebra: $("algebra").value, temperature: temperature(),
-      reach: +$("reach").value, digits: +$("digits").value, format: $("format").value, radius: +$("radius").value, domain: $("domain").value, changes: +$("changes").value },
+      reach: +$("reach").value, digits: +$("digits").value, format: $("format").value, radius: +$("radius").value, domain: $("domain").value, changes: +$("changes").value, computers: +$("computers").value },
   };
 }
 
@@ -233,10 +233,12 @@ function verticalRange(lines, log) {
 }
 
 let clipId = 0;
-function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
+function linePlot({ xs, xLabel, lines, marker, band, log = false, bars = false }) {
   const W = 720, H = 340, left = 58, right = 14, top = 10, bottom = 44;
-  const x0 = xs[0], x1 = xs[xs.length - 1], f = log ? Math.log10 : (v) => v;
-  const range = verticalRange(lines, log), [y0, y1] = range.map(f);
+  // a bar needs room on both sides
+  const gap = bars ? Math.min(...xs.slice(1).map((x, i) => x - xs[i])) : 0;
+  const x0 = xs[0] - gap / 2, x1 = xs[xs.length - 1] + gap / 2, f = log ? Math.log10 : (v) => v;
+  const range = bars ? [0, 1.08 * Math.max(...lines[0].ys)] : verticalRange(lines, log), [y0, y1] = range.map(f);
   const px = (x) => left + ((x - x0) / (x1 - x0)) * (W - left - right);
   // far away points would only make the browser slow
   const py = (y) => H - bottom - Math.max(-9, Math.min(9, (f(y) - y0) / (y1 - y0))) * (H - top - bottom);
@@ -261,7 +263,11 @@ function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
     const point = (ys) => (i) => `${px(xs[i]).toFixed(1)} ${py(ys[i]).toFixed(1)}`;
     if (ok.length) svg("path", { d: `M${[...ok.map(point(band.high)), ...ok.reverse().map(point(band.low))].join("L")}Z`, fill: `var(--series-${band.slot})`, class: "band" }, inside);
   }
-  for (const l of lines) {
+  if (bars) lines[0].ys.forEach((y, i) => {
+    const width = Math.max(1, Math.min(40, 0.8 * (px(xs[0] + gap) - px(xs[0]))));
+    svg("rect", { x: px(xs[i]) - width / 2, y: py(y), width, height: py(0) - py(y), rx: Math.min(3, width / 4), fill: `var(--series-${lines[0].slot})` }, inside);
+  });
+  else for (const l of lines) {
     let d = "", pen = "M";
     l.ys.forEach((y, i) => {
       if (y === null || (log && y <= 0)) { pen = "M"; return; }
@@ -278,7 +284,8 @@ function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
   const at = (ev) => { const box = hit.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width)); };
   hit.addEventListener("pointermove", (ev) => {
     if (dragging) return;
-    const i = Math.round(at(ev) * (xs.length - 1));
+    // the values of a die are not always evenly spaced
+    const x = x0 + at(ev) * (x1 - x0), i = bars ? xs.reduce((best, v, j) => (Math.abs(v - x) < Math.abs(xs[best] - x) ? j : best), 0) : Math.round(at(ev) * (xs.length - 1));
     cross.setAttribute("x1", px(xs[i])); cross.setAttribute("x2", px(xs[i])); cross.setAttribute("visibility", "visible");
     showTooltip([`${xLabel} = ${short(xs[i])}`, ...lines.map((l) => `${l.name}: ${short(l.ys[i])}`), ...(band ? [`${band.name}: ${short(band.low[i])} to ${short(band.high[i])}`] : [])].join("\n"), ev);
   });
@@ -419,7 +426,7 @@ function show(r) {
   plots.forEach(({ movable }) => { if (movable) makeMovable(movable); });
 
   const numbers = [];
-  if (r.table) numbers.push(table(r.table));
+  if (r.table) numbers.push(html("div", { className: "scroll" }, table(r.table)));
   if (r.plots?.length) numbers.push(html("details", {}, html("summary", { textContent: "Show the numbers" }), html("div", {}, ...r.plots.map(pointTable))));
   if (r.graph) numbers.push(html("details", {}, html("summary", { textContent: "Show the numbers" }), html("div", {}, table({
     columns: ["Arrow", "Length", "Gradient"],

@@ -38,6 +38,8 @@
         <label><input type="radio" name="interpreter" value="chebyshev"><span>Chebyshev series</span></label>
         <label><input type="radio" name="interpreter" value="semiring"><span>Another + and ×</span></label>
         <label><input type="radio" name="interpreter" value="ito"><span>Random walk</span></label>
+        <label><input type="radio" name="interpreter" value="dice"><span>Dice</span></label>
+        <label><input type="radio" name="interpreter" value="secret"><span>Secret sharing</span></label>
       </div>
     </div>
     <div class="group" role="group" aria-labelledby="group-1">
@@ -86,6 +88,7 @@
       </select>
     </label>
     <label data-for="semiring" data-algebra="SOFTMIN">Temperature <output></output><input id="temperature" type="range" min="-1.3" max="1.3" step="0.02" value="0"></label>
+    <label data-for="secret">Computers <output></output><input id="computers" type="range" min="2" max="6" step="1" value="3"></label>
     <label data-for="chebyshev">From x minus this, to x plus this <output></output><input id="reach" type="range" min="0.5" max="10" step="0.5" value="3"></label>
     <label data-for="exact">Digits after the point <output></output><input id="digits" type="range" min="10" max="500" step="10" value="50"></label>
     <label data-for="precision">Format
@@ -128,6 +131,8 @@
     <p class="lift" data-for="chebyshev" hidden>a number → <b>a whole function, as a sum of waves</b></p>
     <p class="lift" data-for="semiring" hidden>a number → <b>an element of another algebra</b></p>
     <p class="lift" data-for="ito" hidden>a number → <b>a number that moves: its value, its drift and its shaking</b></p>
+    <p class="lift" data-for="dice" hidden>a number → <b>all the values that it can have, and how likely they are</b></p>
+    <p class="lift" data-for="secret" hidden>a number → <b>random pieces that add up to it, one for each computer</b></p>
     <p class="lift" data-for="exact" hidden>a number → <b>a fraction, or a recipe for all of its digits</b></p>
     <p class="lift" data-for="rounding" hidden>a number → <b>a number, and an interval that contains the exact one</b></p>
     <p class="lift" data-for="precision" hidden>a number → <b>the closest one that fits in a few bits</b></p>
@@ -175,6 +180,17 @@
       <p>Each number becomes something that moves in time, with a drift (its average direction) and a diffusion (how much it shakes). The input only shakes: its drift is 0, and its diffusion is 1.</p>
       <p>In ordinary calculus you can ignore the square of a small step. Here you can’t. In a short time dt, a random walk moves by about √dt, and the square of that is dt again. So every product and every curve adds some drift. This is Itô’s lemma, which is used for stock prices and for particles in a fluid.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the drifts, and add the diffusions</td></tr><tr><td><code>x * y</code></td><td>drift: x × drift(y) + y × drift(x) + diffusion(x) × diffusion(y)</td></tr><tr><td><code>sin(x)</code></td><td>drift: cos(x) × drift(x) − ½ sin(x) × diffusion(x)²</td></tr></tbody></table>
+    </article>
+    <article data-for="dice" hidden>
+      <p>Here a number is not known yet: it is the roll of a die. This finds every value that the output can have, with its exact probability. It does not roll any dice to get there.</p>
+      <p>There is a trap. If x is a die, then <code>x + x</code> is always even. The sum of two different dice is not, though each of them looks just like x. So a number remembers which dice it is made of, and nothing is computed until the end. Then this keeps a table of all combinations of the numbers that are still needed, and drops the others as soon as possible. For the sum of 100 dice, only the total so far matters. So that is easy, though there are 6¹⁰⁰ ways to roll them.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens at the end</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>for each combination of x and y: add the values, and multiply the probabilities</td></tr><tr><td><code>x * y</code></td><td>the same, but multiply the values</td></tr><tr><td><code>sin(x)</code></td><td>take the sine of each value. The probabilities stay the same</td></tr></tbody></table>
+    </article>
+    <article data-for="secret" hidden>
+      <p>Three computers work together on a number that none of them knows. It is cut into three random pieces that add up to it, and each computer gets one. One or two of the pieces tell you nothing, because without the last one they could belong to any number. (Everything is a whole number modulo 2⁶⁴, so the sum starts again at 0 if it gets too large.)</p>
+      <p>To add two secrets, each computer adds its own pieces. A product is harder. Before the program starts, a helper hands out pieces of two random numbers a and b, and of a × b. Then the computers tell each other x − a and y − b. These look random too, but they are enough to find pieces of x × y. To compare two numbers, they do a subtraction in binary, with secret bits.</p>
+      <p>The program itself is not a secret, and the computers have to follow the rules. Here they all live in your browser, so this shows how it works, but it does not protect anything. Try <code>grad(f)</code>: that is how you could train on data that nobody can see.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>each computer adds its own pieces. No messages</td></tr><tr><td><code>x * y</code></td><td>publish x − a and y − b. Then x y = a b + (x − a) b + a (y − b) + (x − a)(y − b)</td></tr><tr><td><code>x &gt; y</code></td><td>publish x − y + r, where the bits of the random number r are shared too. Then find the sign, bit by bit</td></tr><tr><td><code>sin(x)</code></td><td>not possible, because it is not made of + and ×</td></tr></tbody></table>
     </article>
     <article data-for="exact" hidden>
       <p>A number is not a list of digits here, but the recipe that made it. If you ask for digits, it runs the recipe with intervals. Is the interval at the end too wide? Then it starts again, with twice as many bits. So there are still rounding errors, but you never see them.</p>

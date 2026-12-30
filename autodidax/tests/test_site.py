@@ -21,7 +21,7 @@ playground, build = load("playground"), load("build")
 
 EXAMPLES = {e["title"]: e for e in build.examples()}
 OPTIONS = {"order": 4, "rank": 3, "noise": 0.3, "algebra": "MIN_PLUS", "temperature": 1.,
-           "reach": 3., "digits": 50, "format": "FLOAT16", "radius": 0.1, "domain": "any", "changes": 1}
+           "reach": 3., "digits": 50, "format": "FLOAT16", "radius": 0.1, "domain": "any", "changes": 1, "computers": 3}
 
 @functools.cache
 def interpret(code, interpreter, of_gradient=False, **options):
@@ -43,6 +43,12 @@ NOT_FOR = {
     *((title, "chebyshev") for title in EXAMPLES if title not in ("Neural network", "Polynomial", "Waves", "Loss of a classifier", "Cancellation")),
     *((title, i) for title in ("Attention", "Spreadsheet") for i in ("gradient", "taylor", "ito")),
     ("Neural network, 64 inputs", "taylor"), ("Neural network, 64 inputs", "ito"),
+    *((title, i) for title in ("Dice", "Salaries") for i in ("taylor", "ito")),
+    # nothing is random
+    *((title, "dice") for title in EXAMPLES if title != "Dice"),
+    # sin, exp, a division, or infinite numbers
+    *((title, "secret") for title in ("Neural network", "Paths in a graph", "Fibonacci", "Picture", "Waves", "Cancellation", "Newton’s method",
+                                      "Loss of a classifier", "Attention")),
     *((title, "same") for title in EXAMPLES if title not in ("Polynomial", "Energy of a spring")),
 }
 
@@ -78,6 +84,8 @@ def test_suitable_examples(title, interpreter):
 WORKS_BUT_NOT_SHOWN = {
     # numbers for which min and + mean nothing
     ("Energy of a spring", "semiring"), ("Newton’s method", "semiring"), ("Spreadsheet", "semiring"),
+    # there are no units in these
+    ("Dice", "units"), ("Salaries", "units"),
     # not at all linear at that scale, so the answer is ± 10^17. And these take seconds
     ("Chaos", "uncertainty"), ("Chaos", "ito"),
 }
@@ -360,3 +368,44 @@ def test_build(tmp_path):
     assert [e["title"] for e in json.loads(data)] == list(EXAMPLES)
     names = zipfile.ZipFile(out / "autodidax.zip").namelist()
     assert "autodidax/tools/vjp.py" in names and not any("tests" in n for n in names)
+
+# --- dice and secrets
+
+def test_dice():
+    code = "from autodidax.core.primitives import greater\nfrom autodidax.tools.dice import die\n"
+    two = interpret(code + "def f(x, y): return x + y\nx, y = die(6), die(6)", "dice")
+    assert two["answer"] == "On average 7, and most often 7" and two["table"]["rows"][0] == ["2", "1/36", "2.78%"]
+    assert two["plots"][0]["xs"] == list(range(2, 13)) and two["plots"][0]["bars"]
+    np.testing.assert_allclose(sum(two["plots"][0]["lines"][0]["ys"]), 1.)
+    same = interpret(code + "def f(x): return x + x\nx = die(6)", "dice")
+    assert same["plots"][0]["xs"] == [2, 4, 6, 8, 10, 12]
+    assert interpret(code + "def f(x): return greater(x, 4.)\nx = die(6)", "dice")["answer"] == "True, with probability 33.3%"
+    assert "Nothing is random" in interpret("Polynomial", "dice")["error"]
+    several = code.replace("die\n", "roll\n") + "def f(x): return x * 2\nx = "
+    assert interpret(several + "roll(3)", "dice")["answer"] == "On average [7, 7, 7]"
+    many = interpret(several + "roll(12)", "dice")
+    assert many["answer"] == "an array of shape 12, with a distribution for each number" and many["pictures"][0]["values"] == [7.] * 12
+    # the other interpreters get one roll
+    assert interpret("Dice", "value")["answer"] in map(str, range(3, 19))
+    rows = interpret("Dice", "dice")["steps"]["rows"]
+    assert rows[0][1:] == ["4 to 24", "21", "14"]
+
+def test_dice_carry_a_recipe():
+    fields, tracer = carried("Dice", "dice")
+    assert tracer == "DiceTracer"
+    assert fields[".val.inputs"][0] == "none, it is a die" and fields["the answer"][0].startswith("{1: 1/6, 2: 1/6")
+
+def test_secret():
+    out = interpret("Salaries", "secret")
+    assert float(out["answer"]) == pytest.approx(120 - 443 / 8, abs=1e-3) and "No computer has seen salaries" in out["note"]
+    assert [r[0] for r in out["table"]["rows"]] == ["x − a", "y − b", "x + r", "the answer"]
+    assert [p["name"] for p in out["pictures"]] == ["salaries", *(f"what computer {i} has" for i in (1, 2, 3))]
+    assert len(interpret("Salaries", "secret", computers=5)["pictures"]) == 6
+    assert "sin of a secret" in interpret("Neural network", "secret")["error"]
+
+def test_secret_pieces_add_up():
+    out = playground.interpret("def f(x): return x * 2 + 1\nx = 1.5", "secret", OPTIONS)
+    pieces = {row[0]: row[1:3] for row in out["carried"]["rows"]}
+    total = sum(int(pieces[f".pieces[{i}]"][0]) for i in range(3)) % 2 ** 64
+    assert out["carried"]["tracer"] == "SecretTracer" and total == 1.5 * 2 ** 16
+    assert [row[2] for row in out["steps"]["rows"]] == ["3", "4"]

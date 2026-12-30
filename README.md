@@ -43,6 +43,8 @@ What's something silly we could do with this tool?
 | `tools.variance` | `var(f)`: first order propagation of variance |
 | `tools.semiring` | `semiring(f, R)`: evaluate with another + and ×. `tropical(f)` is `semiring(f, MIN_PLUS)` |
 | | `same_polynomial(f, g)(*args)`: do two programs compute the same polynomial? |
+| `tools.dice` | `distribution(f)(roll(4))`: the exact distribution of the output, if the inputs are random |
+| `tools.secret` | `secret(f, computers=3)`: compute with numbers that are cut into random pieces, so that no computer knows them. A simulation, not for real secrets |
 | `tools.lowrank` | `lowrank(f, rank)`: replace every matrix by a low rank approximation, and bound the error |
 | `tools.inverse` | `inverse(f)`: run a jaxpr backwards |
 | `interpreters.ito` | `ito_diff(f, (x,), (drift, diffusion))`: Ito's lemma |

@@ -19,6 +19,7 @@ from autodidax.interpreters.ito import ito_diff
 from autodidax.tools.affine import affine
 from autodidax.tools.analysis import convexity, degree, flops_by_primitive, symmetry
 from autodidax.tools.chebyshev import Unresolved, chebyshev
+from autodidax.tools.dice import Distribution, distribution
 from autodidax.tools.error import err
 from autodidax.tools.exact import Undecided, exact
 from autodidax.tools.incremental import incremental
@@ -26,6 +27,7 @@ from autodidax.tools.jaxprog import make_jaxpr
 from autodidax.tools.lowrank import lowrank
 from autodidax.tools.precision import (
     BFLOAT16, FLOAT8, FLOAT8_E4M3, FLOAT16, FLOAT32, blame, low_precision)
+from autodidax.tools.secret import secret
 from autodidax.tools.semiring import (
     BOOLEAN, INTEGERS_MOD, MAX_TIMES, MIN_PLUS, POLYNOMIALS, REAL, SOFTMIN, same_polynomial, semiring, variables)
 from autodidax.tools.taylor import taylor
@@ -39,6 +41,16 @@ from autodidax.utils.tree import tree_flatten
 class Unsuitable(Exception):
     """This interpreter has nothing to say about this program, and here is why."""
 
+def has_dice(x): return isinstance(x, Distribution) or np.asarray(x).dtype == object
+
+def roll_once(x):
+    """for the interpreters that need a number"""
+    if not has_dice(x): return x
+    rng, x = np.random.default_rng(0), np.array(x, object)
+    for i in np.ndindex(x.shape):
+        if isinstance(x[i], Distribution): x[i] = rng.choice(list(x[i].weights), p=[float(p) for p in x[i].probabilities.values()])
+    return x.astype(float)
+
 class Program:
     def __init__(self, code, of_gradient=False):
         self.scope = {"__name__": "__main__"}
@@ -50,7 +62,9 @@ class Program:
         if missing or not self.names:
             raise Unsuitable(f"f needs example inputs. Define {', '.join(missing) or 'a parameter'}, for example {(missing or ['x'])[0]} = 1.0")
         # numbers are floats, so that x = 1 can be differentiated
-        self.args = tuple(self.number(self.scope[name]) for name in self.names)
+        self.random = tuple(self.scope[name] for name in self.names)
+        self.is_random = any(map(has_dice, self.random))
+        self.args = tuple(self.number(roll_once(x)) for x in self.random)
         self.f, self.label = f, "f"
         if of_gradient:
             if self.evaluate().shape != ():
@@ -292,8 +306,30 @@ def step_incremental(P, S, o):
 
 def step_chebyshev(P, S, o): return S.table("Degree", [str(s.degree) for s in chebyshev(S.f, around(P, o))])
 
+def step_dice(P, S, o):
+    def show(y):
+        d, values = S.one(y), list(S.one(y).weights)
+        return f"{number(values[0])} to {number(values[-1])}" if len(values) > 1 else number(values[0]), f"{len(values):,}", number(d.mean())
+    return S.table(("Values", "How many", "Average"), list(map(show, distribution(S.f)(*P.random))))
+
+def inside(P, f, o):
+    """the tracers that f returns, which `secret` would not show to anyone"""
+    seen = []
+    def g(*args):
+        seen[:] = f(*args)
+        return seen
+    secret(g, int(o["computers"]))(*P.args)
+    return seen
+
+def step_secret(P, S, o):
+    def show(t):
+        if t.pieces is None: return "everyone knows it", describe(S.one(t.public))
+        together = S.one(np.sum(t.pieces, 0, np.uint64)).astype(np.int64)
+        return str(S.one(t.pieces[0])), str(bool(together)) if t.bool else number(together / 2 ** 16)
+    return S.table(("What computer 1 has", "All pieces together"), list(map(show, inside(P, S.f, o))))
+
 STEPS = {"value": step_value, "gradient": step_gradient, "taylor": step_taylor, "lowrank": step_lowrank, "semiring": step_semiring,
-         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "units": step_units, "cost": step_cost, "degree": step_degree,
+         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "dice": step_dice, "secret": step_secret, "units": step_units, "cost": step_cost, "degree": step_degree,
          "affine": step_affine, "precision": step_precision, "exact": step_exact, "convexity": step_convexity,
          "symmetry": step_symmetry, "incremental": step_incremental, "chebyshev": step_chebyshev}
 
@@ -507,7 +543,19 @@ def carry_incremental(C, o):
     return [("result", "remembered from the last time, and updated where needed", [describe(v) for v in values]),
             ("changed", "which of its numbers are not what they were", [f"{np.sum(w):,} of {np.size(w):,}" for w in where]), *parts]
 
-CARRIES = {"value": carry_value, "gradient": carry_gradient, "taylor": carry_taylor, "chebyshev": carry_chebyshev, "semiring": carry_semiring, "ito": carry_ito,
+def carry_dice(C, o):
+    distribution(C.spy)(*C.P.random)
+    xs = [C.one(t.val) for t in C.seen]
+    made = lambda x: "none, it is a die" if not x.inputs else f"{len({id(y) for y in x.inputs if hasattr(y, 'inputs')})}"
+    return [(".val.inputs", "the random numbers that it is made of. So if two numbers share a die, that is not forgotten", [made(x) if hasattr(x, "inputs") else "none" for x in xs]),
+            ("the answer", "worked out at the end: each value, and its probability", [repr(d if isinstance(d, Distribution) else C.one(d)) for d in distribution(lambda *args: C.pair(*args))(*C.P.random)])]
+
+def carry_secret(C, o):
+    C.seen = inside(C.P, C.pair, o)
+    show = lambda t, i: str(C.one(t.pieces[i])) if t.pieces is not None else "everyone knows it"
+    return [(f".pieces[{i}]", f"what computer {i + 1} has" + (". Without the others, it means nothing" if i == 0 else ""), [show(t, i) for t in C.seen]) for i in range(int(o["computers"]))]
+
+CARRIES = {"value": carry_value, "gradient": carry_gradient, "taylor": carry_taylor, "chebyshev": carry_chebyshev, "semiring": carry_semiring, "ito": carry_ito, "dice": carry_dice, "secret": carry_secret,
            "exact": carry_exact, "rounding": carry_rounding, "precision": carry_precision, "affine": carry_affine, "uncertainty": carry_uncertainty, "lowrank": carry_lowrank,
            "degree": carry_degree, "convexity": carry_convexity, "symmetry": carry_symmetry, "same": carry_same, "units": carry_units,
            "program": carry_program, "cost": carry_cost, "incremental": carry_incremental}
@@ -945,9 +993,52 @@ def whole_function(P, o):
                                 "lines": [line("size of the coefficient", size, 1)]})
     return result
 
+def percent(p): return f"{100 * float(p):.3g}%"
+
+def throw_dice(P, o):
+    if not P.is_random: raise Unsuitable("Nothing is random in this program. Let an input be a die, for example: from autodidax.tools.dice import die and x = die(6)")
+    try: out = distribution(P.f)(*P.random)
+    except ValueError as e: raise Unsuitable(f"This has no answer: {e}")
+    result = {"call": f"distribution({P.label})({P.inputs})", "note": "This is exact. No dice were rolled, and nothing was left out."}
+    if not isinstance(out, Distribution):
+        means = np.vectorize(lambda d: d.mean(), otypes=[float])(out)
+        if means.size <= 6: return {**result, "answer": f"On average {describe(means)}"}
+        return {**result, "answer": f"{describe(means)}, with a distribution for each number", "pictures": pictures(average=means)}
+    ps = out.probabilities
+    if set(map(type, ps)) == {bool}:
+        return {**result, "answer": f"True, with probability {percent(out(True))}", "table": {"columns": ["Answer", "Probability"], "rows": [[str(v), f"{p} = {percent(p)}"] for v, p in ps.items()]}}
+    result["answer"] = f"On average {number(out.mean())}, and most often {number(max(ps, key=ps.get))}"
+    result["note"] += f" The standard deviation is {number(out.std())}."
+    if len(ps) <= 40:
+        result["table"] = {"columns": ["Value", "Probability", ""], "rows": [[number(v), str(p) if len(str(p)) < 30 else number(p), percent(p)] for v, p in ps.items()]}
+    if len(ps) > 1: result["plots"] = [{"xs": finite(list(ps)), "xLabel": "result", "bars": True, "marker": None, "lines": [line("probability", list(ps.values()), 1)]}]
+    return result
+
+REASONS = {"x - a": ("x − a", "to multiply two secrets"), "y - b": ("y − b", "the same, for the other one"), "x + r": ("x + r", "to round, or to compare"), "the answer": ("the answer", "the only one that means something")}
+
+def shared_secrets(P, o):
+    y, n = only_finite(P), int(o["computers"])
+    run = secret(P.f, n)
+    try: out = np.asarray(run(*P.args))
+    except (TypeError, ValueError) as e: raise Unsuitable(f"The computers can’t do this: {e}")
+    error = float(np.max(np.abs(np.asarray(out, float) - np.asarray(y, float)), initial=0.))
+    hidden = [(reason, np.concatenate([np.ravel(x) for r, x in run.published if r == reason])) for reason in REASONS if any(r == reason for r, _ in run.published)]
+    rows = [[*REASONS[reason], f"{len(xs):,}", str(xs[0]) if reason != "the answer" else describe(out.ravel()[0])] for reason, xs in hidden]
+    result = {"call": f"secret({P.label}, computers={n})({P.inputs})", "answer": describe(out),
+              "note": f"No computer has seen {P.inputs}, or any number on the way. Each of them told the others {run.sent:,} number{'s' if run.sent != 1 else ''}, and all of those are random, except for the answer. "
+                      + (f"It is off by {error:.1g}, because of rounding." if error else "It is exact."),
+              "table": {"columns": ["What everyone sees", "What it is for", "Numbers", "For example"], "rows": rows},
+              "poor": error > 0.01 * max(1., float(np.max(np.abs(np.asarray(y, float)), initial=0.)))}
+    x = P.args[0]
+    if x.size > 6:
+        # the pieces have a much larger range, so give them that of x
+        scale = np.max(np.abs(x)) / 2. ** 63
+        result["pictures"] = pictures(**{P.names[0]: x}, **{f"what computer {i + 1} has": p.astype(np.int64) * scale for i, p in enumerate(run.pieces[0])})
+    return result
+
 INTERPRETERS = {
     # something else instead of numbers
-    "value": value, "gradient": gradient, "taylor": taylor_series, "chebyshev": whole_function, "semiring": other_algebra, "ito": random_walk,
+    "value": value, "gradient": gradient, "taylor": taylor_series, "chebyshev": whole_function, "semiring": other_algebra, "ito": random_walk, "dice": throw_dice, "secret": shared_secrets,
     # how wrong is the answer?
     "exact": exact_numbers, "rounding": rounding, "precision": precision, "affine": better_intervals, "uncertainty": uncertainty, "lowrank": low_rank,
     # what is true for all inputs?

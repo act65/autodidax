@@ -1,4 +1,4 @@
-# Spreadsheet | incremental value convexity affine precision exact uncertainty cost program rounding symmetry lowrank
+# Spreadsheet | incremental value convexity affine precision exact uncertainty cost program rounding symmetry lowrank secret
 import numpy as np
 from autodidax.core.primitives import minimum, reduce_sum
 
