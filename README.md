@@ -39,10 +39,12 @@ What's something silly we could do with this tool?
 | `tools.precision` | `low_precision(f, FLOAT16)`: round after every operation. `blame(f, FLOAT16)`: which operation ruins the answer? |
 | `tools.exact` | `exact(f)`: real numbers without rounding errors, with as many digits as you ask for |
 | `tools.chebyshev` | `chebyshev(f, (a, b))`: run `f` for every `x` at once. Then integrate it, or find its roots |
-| `tools.incremental` | `incremental(f)`: call it again, and only what depends on the changes is computed |
+| `tools.incremental` | `incremental(f)`: call it again, and only what depends on the changes is computed. For one of n terms in a sum, that is log₂(n) additions |
 | `tools.variance` | `var(f)`: first order propagation of variance |
 | `tools.semiring` | `semiring(f, R)`: evaluate with another + and ×. `tropical(f)` is `semiring(f, MIN_PLUS)` |
 | | `same_polynomial(f, g)(*args)`: do two programs compute the same polynomial? |
+| `tools.dice` | `distribution(f)(roll(4))`: the exact distribution of the output, if the inputs are random |
+| `tools.secret` | `secret(f, computers=3)`: compute with numbers that are cut into random pieces, so that no computer knows them. A simulation, not for real secrets |
 | `tools.lowrank` | `lowrank(f, rank)`: replace every matrix by a low rank approximation, and bound the error |
 | `tools.inverse` | `inverse(f)`: run a jaxpr backwards |
 | `interpreters.ito` | `ito_diff(f, (x,), (drift, diffusion))`: Ito's lemma |
@@ -144,6 +146,11 @@ run.operations, run.total           # 139, instead of 13900
 
 These can also be applied to `grad(f)`. The other way around does not work for those that compute with something
 other than numpy (`exact`, `affine`, `low_precision`, `chebyshev`, `lowrank` and `err`). They have to be the innermost.
+
+## Experiments
+
+`experiments/integrals` trains networks through their integrals, with `tools.chebyshev`, an adaptive rule and fixed quadrature.
+For example `python -m experiments.integrals.density 0`. The results are in `experiments/integrals/results`.
 
 ## Site
 

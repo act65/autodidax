@@ -46,7 +46,7 @@ function question() {
   return {
     code: code.value, interpreter: chosen(), of_gradient: $("of-gradient").checked,
     options: { order: +$("order").value, rank: +$("rank").value, noise: +$("noise").value, algebra: $("algebra").value, temperature: temperature(),
-      reach: +$("reach").value, digits: +$("digits").value, format: $("format").value, radius: +$("radius").value, domain: $("domain").value, changes: +$("changes").value },
+      reach: +$("reach").value, digits: +$("digits").value, format: $("format").value, radius: +$("radius").value, domain: $("domain").value, changes: +$("changes").value, computers: +$("computers").value },
   };
 }
 
@@ -60,7 +60,8 @@ async function update() {
   do {
     again = false;
     let result;
-    try { result = await interpret(question()); } catch { break; } // startPython tells what is wrong
+    if (!chosen()) result = { answer: "Choose an interpreter." };
+    else try { result = await interpret(question()); } catch { break; } // startPython tells what is wrong
     // while something is dragged, show what we have. otherwise only show the answer to this question
     if (!again || dragging) show(result);
   } while (again);
@@ -69,7 +70,8 @@ async function update() {
 }
 
 function showOptions() {
-  document.querySelectorAll("#explanations [data-for]").forEach((el) => { el.hidden = el.dataset.for !== chosen(); });
+  for (const id of ["options", "carries", "explanations"]) $(id).hidden = !chosen();
+  document.querySelectorAll("#explanations [data-for], #carries [data-for]").forEach((el) => { el.hidden = el.dataset.for !== chosen(); });
   document.querySelectorAll("#options [data-for]").forEach((el) => {
     el.hidden = el.dataset.for !== chosen() || (el.dataset.algebra && el.dataset.algebra !== $("algebra").value);
     const output = el.querySelector("output"), input = el.querySelector("input");
@@ -78,8 +80,13 @@ function showOptions() {
 }
 
 let typing;
-code.addEventListener("input", () => { example.code = code.value; example.edited = true; showEdited(); clearTimeout(typing); typing = setTimeout(update, 400); });
+code.addEventListener("input", () => { example.code = code.value; example.edited = true; showEdited(); fit(); clearTimeout(typing); typing = setTimeout(update, 400); });
 $("options").addEventListener("input", update);
+
+// The box is as high as the program: style.css puts a copy of the text below it, that makes the room.
+const fit = () => { $("editor").dataset.code = code.value; };
+// If the program is higher than the window, then scroll to the end of it before it sticks.
+new ResizeObserver(() => $("program").style.setProperty("--height", `${$("program").offsetHeight}px`)).observe($("program"));
 
 // --- examples. Each one remembers how you changed it.
 
@@ -87,33 +94,57 @@ let example = null;
 examples.forEach((e, i) => { e.original = e.code; e.edited = false; e.option = $("example").options[i]; });
 const labelOf = (interpreter) => document.querySelector(`input[value=${interpreter}] + span`).textContent;
 
-function openExample(next, message = "") {
+function openExample(next) {
   example = next;
   code.value = next.code;
-  code.scrollTop = 0;
   $("example").value = String(examples.indexOf(next));
   $("of-gradient").checked = false;
-  $("switched").textContent = message;
-  if (!next.suits.includes(chosen())) document.querySelector(`input[name=interpreter][value=${next.suits[0]}]`).checked = true;
+  fit();
   showEdited();
   update();
 }
 function showEdited() {
   example.option.textContent = example.title + (example.edited ? " (edited)" : "");
   $("reset").hidden = example.code === example.original;
+  showSuitable();
 }
-// preferably one that is about this interpreter
-const exampleFor = (interpreter) => examples.find((e) => e.suits[0] === interpreter) ?? examples.find((e) => e.suits.includes(interpreter));
-const openExampleFor = (interpreter) => {
-  const next = exampleFor(interpreter);
-  openExample(next, `Opened “${next.title}”, which suits “${labelOf(interpreter)}”.`);
-};
+
+// Interpreters that don't suit an example are grey. We don't know about a program
+// that somebody wrote, so then all of them can be chosen.
+const suits = (interpreter) => example.edited || example.suits.includes(interpreter);
+function showSuitable() {
+  const inputs = [...document.querySelectorAll("input[name=interpreter]")];
+  const dropped = inputs.find((el) => el.checked && !suits(el.value));
+  inputs.forEach((el) => { el.disabled = !suits(el.value); });
+  if (dropped) dropped.checked = false;
+  $("unsuited").replaceChildren(...(dropped ? whereToFind(dropped.value) : inputs.some((el) => el.disabled) ? ["The grey ones don’t suit this example. Click on one to see which examples do."] : []));
+}
+function whereToFind(interpreter) {
+  const open = (e) => {
+    const button = html("button", { type: "button", textContent: e.title });
+    button.addEventListener("click", () => openExampleFor(interpreter, e));
+    return button;
+  };
+  return [`“${labelOf(interpreter)}” does not suit “${example.title}”. Try it on `, ...examplesFor(interpreter).slice(0, 3).map(open)];
+}
+// Each example lists what suits it, with the best ones first
+function examplesFor(interpreter) {
+  const place = (e) => e.suits.indexOf(interpreter);
+  return examples.filter((e) => place(e) >= 0).sort((a, b) => place(a) - place(b));
+}
+const exampleFor = (interpreter) => examplesFor(interpreter)[0];
+function openExampleFor(interpreter, next = exampleFor(interpreter)) {
+  const input = document.querySelector(`input[name=interpreter][value=${interpreter}]`);
+  input.disabled = false;
+  input.checked = true;
+  openExample(next);
+}
 
 $("example").addEventListener("change", () => openExample(examples[$("example").value]));
-$("interpreters").addEventListener("change", () => {
-  // never replace a program that somebody wrote
-  if (!example.edited && !example.suits.includes(chosen())) openExampleFor(chosen());
-  else { $("switched").textContent = ""; update(); }
+$("interpreters").addEventListener("change", () => { showSuitable(); update(); });
+$("interpreters").addEventListener("click", (ev) => {
+  const input = ev.target.closest("label")?.querySelector("input");
+  if (input?.disabled) $("unsuited").replaceChildren(...whereToFind(input.value));
 });
 $("suggestion").addEventListener("click", () => openExampleFor(chosen()));
 $("reset").addEventListener("click", () => { example.code = example.original; example.edited = false; openExample(example); });
@@ -123,6 +154,7 @@ let dragging = false;
 function rewrite(pattern, text) {
   if (!pattern.test(code.value)) return false;
   example.code = code.value = code.value.replace(pattern, () => text);
+  fit();
   showEdited();
   update();
   return true;
@@ -201,10 +233,12 @@ function verticalRange(lines, log) {
 }
 
 let clipId = 0;
-function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
+function linePlot({ xs, xLabel, lines, marker, band, log = false, bars = false }) {
   const W = 720, H = 340, left = 58, right = 14, top = 10, bottom = 44;
-  const x0 = xs[0], x1 = xs[xs.length - 1], f = log ? Math.log10 : (v) => v;
-  const range = verticalRange(lines, log), [y0, y1] = range.map(f);
+  // a bar needs room on both sides
+  const gap = bars ? Math.min(...xs.slice(1).map((x, i) => x - xs[i])) : 0;
+  const x0 = xs[0] - gap / 2, x1 = xs[xs.length - 1] + gap / 2, f = log ? Math.log10 : (v) => v;
+  const range = bars ? [0, 1.08 * Math.max(...lines[0].ys)] : verticalRange(lines, log), [y0, y1] = range.map(f);
   const px = (x) => left + ((x - x0) / (x1 - x0)) * (W - left - right);
   // far away points would only make the browser slow
   const py = (y) => H - bottom - Math.max(-9, Math.min(9, (f(y) - y0) / (y1 - y0))) * (H - top - bottom);
@@ -229,7 +263,11 @@ function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
     const point = (ys) => (i) => `${px(xs[i]).toFixed(1)} ${py(ys[i]).toFixed(1)}`;
     if (ok.length) svg("path", { d: `M${[...ok.map(point(band.high)), ...ok.reverse().map(point(band.low))].join("L")}Z`, fill: `var(--series-${band.slot})`, class: "band" }, inside);
   }
-  for (const l of lines) {
+  if (bars) lines[0].ys.forEach((y, i) => {
+    const width = Math.max(1, Math.min(40, 0.8 * (px(xs[0] + gap) - px(xs[0]))));
+    svg("rect", { x: px(xs[i]) - width / 2, y: py(y), width, height: py(0) - py(y), rx: Math.min(3, width / 4), fill: `var(--series-${lines[0].slot})` }, inside);
+  });
+  else for (const l of lines) {
     let d = "", pen = "M";
     l.ys.forEach((y, i) => {
       if (y === null || (log && y <= 0)) { pen = "M"; return; }
@@ -246,7 +284,8 @@ function linePlot({ xs, xLabel, lines, marker, band, log = false }) {
   const at = (ev) => { const box = hit.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width)); };
   hit.addEventListener("pointermove", (ev) => {
     if (dragging) return;
-    const i = Math.round(at(ev) * (xs.length - 1));
+    // the values of a die are not always evenly spaced
+    const x = x0 + at(ev) * (x1 - x0), i = bars ? xs.reduce((best, v, j) => (Math.abs(v - x) < Math.abs(xs[best] - x) ? j : best), 0) : Math.round(at(ev) * (xs.length - 1));
     cross.setAttribute("x1", px(xs[i])); cross.setAttribute("x2", px(xs[i])); cross.setAttribute("visibility", "visible");
     showTooltip([`${xLabel} = ${short(xs[i])}`, ...lines.map((l) => `${l.name}: ${short(l.ys[i])}`), ...(band ? [`${band.name}: ${short(band.low[i])} to ${short(band.high[i])}`] : [])].join("\n"), ev);
   });
@@ -358,7 +397,7 @@ function show(r) {
   $("listing").hidden = !r.code;
   $("listing").textContent = r.code ?? "";
   $("suggestion").hidden = !(r.error || r.poor) || example === exampleFor(chosen());
-  $("suggestion").textContent = `Open an example for “${labelOf(chosen())}”`;
+  if (chosen()) $("suggestion").textContent = `Open an example for “${labelOf(chosen())}”`;
   $("printed").hidden = !r.printed;
   $("printed").querySelector("pre").textContent = r.printed ?? "";
   if (r.error) fail(r.error); else {
@@ -387,13 +426,16 @@ function show(r) {
   plots.forEach(({ movable }) => { if (movable) makeMovable(movable); });
 
   const numbers = [];
-  if (r.table) numbers.push(table(r.table));
+  if (r.table) numbers.push(html("div", { className: "scroll" }, table(r.table)));
   if (r.plots?.length) numbers.push(html("details", {}, html("summary", { textContent: "Show the numbers" }), html("div", {}, ...r.plots.map(pointTable))));
   if (r.graph) numbers.push(html("details", {}, html("summary", { textContent: "Show the numbers" }), html("div", {}, table({
     columns: ["Arrow", "Length", "Gradient"],
     rows: r.graph.arrows.map((a) => [`${a.from} → ${a.to}`, a.length.toFixed(2), a.use === null ? "none" : a.use.toFixed(2)]),
   }))));
   $("numbers").replaceChildren(...numbers);
+  $("carries-table").replaceChildren(...(r.carried ? [
+    html("p", {}, ...(r.carried.tracer ? [`This is what f really gets. It is a `, html("code", { textContent: r.carried.tracer }), `, and it carries:`] : [])),
+    html("div", { className: "scroll" }, table(r.carried)), html("p", { className: "hint", textContent: r.carried.caption })] : []));
   $("steps").hidden = !r.steps;
   if (r.steps) $("steps-table").replaceChildren(table(r.steps), html("p", { className: "hint", textContent: r.steps.caption }));
 }
@@ -421,4 +463,4 @@ function updateDragged(plots) {
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", update);
 startPython();
-openExample(examples[0]);
+openExampleFor(examples[0].suits[0], examples[0]);

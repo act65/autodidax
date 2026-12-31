@@ -21,7 +21,7 @@ playground, build = load("playground"), load("build")
 
 EXAMPLES = {e["title"]: e for e in build.examples()}
 OPTIONS = {"order": 4, "rank": 3, "noise": 0.3, "algebra": "MIN_PLUS", "temperature": 1.,
-           "reach": 3., "digits": 50, "format": "FLOAT16", "radius": 0.1, "domain": "any", "changes": 1}
+           "reach": 3., "digits": 50, "format": "FLOAT16", "radius": 0.1, "domain": "any", "changes": 1, "computers": 3}
 
 @functools.cache
 def interpret(code, interpreter, of_gradient=False, **options):
@@ -42,6 +42,13 @@ NOT_FOR = {
     # a pole, a polynomial of degree 2^60, or more than one number
     *((title, "chebyshev") for title in EXAMPLES if title not in ("Neural network", "Polynomial", "Waves", "Loss of a classifier", "Cancellation")),
     *((title, i) for title in ("Attention", "Spreadsheet") for i in ("gradient", "taylor", "ito")),
+    ("Neural network, 64 inputs", "taylor"), ("Neural network, 64 inputs", "ito"),
+    *((title, i) for title in ("Dice", "Salaries") for i in ("taylor", "ito")),
+    # nothing is random
+    *((title, "dice") for title in EXAMPLES if title != "Dice"),
+    # sin, exp, a division, or infinite numbers
+    *((title, "secret") for title in ("Neural network", "Paths in a graph", "Fibonacci", "Picture", "Waves", "Cancellation", "Newton’s method",
+                                      "Loss of a classifier", "Attention")),
     *((title, "same") for title in EXAMPLES if title not in ("Polynomial", "Energy of a spring")),
 }
 
@@ -73,10 +80,30 @@ def test_suitable_examples(title, interpreter):
     assert not out.get("error") and not out.get("poor")
     assert out["steps"] or interpreter in ("same", "program")
 
+# These run, but it would be misleading to offer them
+WORKS_BUT_NOT_SHOWN = {
+    # numbers for which min and + mean nothing
+    ("Energy of a spring", "semiring"), ("Newton’s method", "semiring"), ("Spreadsheet", "semiring"),
+    # there are no units in these
+    ("Dice", "units"), ("Salaries", "units"),
+    # not at all linear at that scale, so the answer is ± 10^17. And these take seconds
+    ("Chaos", "uncertainty"), ("Chaos", "ito"),
+}
+
+@pytest.mark.parametrize("title", EXAMPLES)
+def test_grey_interpreters_have_nothing_to_say(title):
+    """The page only offers what suits an example. So nothing that works should be missing"""
+    def works(i):
+        out = interpret(title, i)
+        return not out.get("error") and not out.get("poor")
+    missing = {i for i in playground.INTERPRETERS if i not in EXAMPLES[title]["suits"] and works(i)}
+    assert missing == {i for t, i in WORKS_BUT_NOT_SHOWN if t == title}
+
 def test_every_interpreter_has_an_example_and_an_explanation():
     assert {i for e in EXAMPLES.values() for i in e["suits"]} == set(playground.INTERPRETERS)
     page = (SITE / "index.html").read_text()
     assert re.findall(r'<article data-for="(\w+)"', page) == list(playground.INTERPRETERS)
+    assert re.findall(r'<p class="lift" data-for="(\w+)"', page) == list(playground.INTERPRETERS)
 
 def test_page_has_every_interpreter():
     page = (SITE / "index.html").read_text()
@@ -103,6 +130,8 @@ def test_answers():
     assert interpret("Fibonacci", "taylor", order=8)["answer"] == "[1, 1, 2, 3, 5, 8, 13, 21, 34]"
     assert interpret("Energy of a spring", "units")["answer"] == "68.8 kg m^2 s^-2"
     assert interpret("Energy of a spring", "units", of_gradient=True)["answer"] == "39.4 kg m s^-2"
+    assert interpret("Chaos", "degree")["answer"] == f"f is a polynomial of degree {2 ** 60}"
+    assert interpret("Neural network", "degree")["poor"]
     assert "don’t fit" in interpret("Neural network", "units")["answer"]
 
 def test_nested_in_grad():
@@ -198,7 +227,16 @@ def test_incremental():
     assert rows[0] == "1 of 720" and rows[-1] in ("1 of 10", "0 of 10")
     counts = [int(interpret("Spreadsheet", "incremental", changes=n)["answer"].split(" of ")[0].replace(",", "")) for n in (1, 5, 20)]
     assert counts == sorted(set(counts))
-    assert interpret("Neural network", "incremental")["poor"] is False
+    # with one number that goes in, everything depends on it
+    assert interpret("Neural network", "incremental")["poor"]
+    assert not interpret("Attention", "incremental")["poor"]
+    # but with 64, it is one term in each sum. The first layer: 32 sums, with 1 product and 6 additions
+    out = interpret("Neural network, 64 inputs", "incremental")
+    first = out["steps"]["rows"][0]
+    assert first == ["a = W1 @ x", "32 of 32", f"{32 * 7} of {32 * 127:,}"]
+    done, total = re.match(r"(\S+) of (\S+) operations", out["answer"]).groups()
+    assert int(done.replace(",", "")) < 0.3 * int(total.replace(",", ""))
+    assert ["parts of sums", "none", f"{32 * 127:,} numbers"] in [row[:3] for row in out["carried"]["rows"]]
 
 # --- step by step
 
@@ -231,7 +269,82 @@ def test_steps_of_paths():
 
 def test_no_steps_without_a_jaxpr():
     out = interpret("def f(x):\n    return x if x > 0 else -x\nx = -2", "value")
-    assert out["answer"] == "2" and out["steps"] is None
+    assert out["answer"] == "2" and out["steps"] is None and out["carried"] is None
+
+# --- what a number turns into
+
+@pytest.mark.parametrize("title, interpreter", [(t, i) for t, e in EXAMPLES.items() for i in e["suits"]])
+def test_carried_by_every_suitable_example(title, interpreter):
+    out = interpret(title, interpreter)["carried"]
+    n = len(out["columns"])
+    assert n >= 3 and out["columns"][1] and all(len(row) == n and all(row[1:]) for row in out["rows"])
+
+def carried(code, interpreter, **options):
+    """{field: (of the input, of the first result)}"""
+    out = interpret(code, interpreter, **options)["carried"]
+    return {row[0]: tuple(row[1:3]) for row in out["rows"]}, out["tracer"]
+
+def test_carried_tracers():
+    """The real objects. For f(x) = 3 x + ... in x = 2"""
+    code = "from autodidax.core.primitives import exp\ndef f(x): return x * x + exp(x)\nx = 2"
+    see = lambda *args, **kwargs: carried(code, *args, **kwargs)
+    assert interpret(code, "taylor")["carried"]["columns"] == ["", "x", "a = x * x", ""]
+    before = {"before": ("2", "4")}
+    # (2 + t)^2 = 4 + 4 t + t^2
+    assert see("taylor", order=2) == ({**before, ".coeffs[0]": ("2", "4"), ".coeffs[1]": ("1", "4"), ".coeffs[2]": ("0", "1")}, "TaylorTracer")
+    # (dx)^2 = dt, so a drift of 1
+    assert see("ito") == ({**before, ".process.val": ("2", "4"), ".process.drift": ("0", "1"), ".process.diffusion": ("1", "4")}, "ItoTracer")
+    assert see("uncertainty") == ({**before, ".mean": ("2", "4"), ".jac": ("[1]", "[4]")}, "VarTracer")
+    assert see("gradient") == ({**before, ".primal": ("2", "4"), ".tangent": ("dx", "(dx * 2) + (2 * dx)")}, "JVPTracer")
+    assert see("semiring", algebra="MIN_PLUS")[0][".val"] == ("2", "4")   # 2 + 2, and not 2 * 2
+    assert see("semiring", algebra="MAX_TIMES")[0]["._trace.semiring"] == ("(max, x)",) * 2
+    assert see("degree") == ({**before, ".hi": ("1", "2"), ".lo": ("1", "2")}, None)
+    assert see("exact") == ({"before": ("2", "7.38906"), ".val.fraction": ("2", "none"), ".val.rule": ("none", "a function of 1 number")}, "ExactTracer")
+    assert see("precision")[1] == "RoundedTracer"
+    # x = 2 + 3 T1, so x^2 = 4 + 12 T1 + 9 T1^2, with T1^2 = (1 + T2) / 2
+    assert see("chebyshev")[0][".coeffs"] == ("[2, 3]", "[8.5, 12, 4.5]")
+    assert see("chebyshev")[0]["domain"] == ("-1 to 5",) * 2
+    # (2 + 0.1 e1)^2 = 4 + 0.4 e1 + 0.01 e1^2, and the last part is in 0.005 ± 0.005
+    assert see("affine")[0][".form"][0] == "2 + 0.1·e1"
+    assert see("affine")[0][".form"][1].startswith("4.005 + 0.4·e1")
+    for i in 0, 1:
+        low, value, high = (float(see("rounding")[0][k][i]) for k in (".bounds[0]", ".primal", ".bounds[1]"))
+        assert low < value < high < low + 1e-14
+
+def test_carried_paths():
+    """W @ W: the paths of two arrows. From the start, the first place that they go to is c = 0 -> 1 -> 2"""
+    graph = GRAPH.replace("ARROWS", repr(ARROWS))
+    out = interpret(graph, "semiring")["carried"]
+    assert [row[1:3] for row in out["rows"][:2]] == [["2.5", "inf"], ["2.5", "2"]]
+    assert out["caption"] == "Of each matrix, this is the entry from the start to place 2."
+    assert [row[1:3] for row in interpret(graph, "semiring", algebra="POLYNOMIALS")["carried"]["rows"]][1] == ["b", "a·c"]
+
+def test_carried_without_numbers():
+    fields, tracer = carried("Attention", "program")
+    assert tracer == "JaxprTracer" and fields[".aval"] == ("float64[8,6]", "float64[8,4]")
+    assert carried("Attention", "cost")[0]["operations"] == ("0", str(8 * 4 * (2 * 6 - 1)))
+    fields, tracer = carried("Attention", "symmetry")
+    assert tracer is None and fields[".parity"] == ("−1 (odd)",) * 2 and fields[".axes"] == ("(moved, fixed)",) * 2
+    assert carried("Energy of a spring", "units")[0][".unit"] == ("m", "m^2")
+    assert carried("Spreadsheet", "incremental")[0]["changed"] == ("1 of 720", "1 of 720")
+    # prices * amounts is a straight line, and 0 or more if amounts is
+    fields, _ = carried("Spreadsheet", "convexity", domain="positive")
+    assert fields[".convex"] == fields[".concave"] == fields[".nonneg"] == ("yes", "yes") and fields[".nonpos"] == ("not known",) * 2
+
+def test_carried_low_rank():
+    """The input of the network is no matrix, so this shows one of its weights"""
+    out = interpret("Neural network", "lowrank", rank=3)["carried"]
+    row = {r[0]: r[1:-1] for r in out["rows"]}
+    assert out["columns"][3] == "W2" and row["before"][2] == "16 × 16 numbers"
+    assert row[".approx.factors.u"] == ["none", "none", "16 × 3 numbers"] and row[".approx.factors.s"][2] == "3 numbers"
+    assert row[".approx.error"][0] == "0" and 0 < float(row[".approx.error"][2]) < 0.1
+    fields, tracer = carried("Picture", "lowrank", rank=2)
+    assert tracer == "LowRankTracer" and fields[".approx.factors.v"] == ("40 × 2 numbers",) * 2
+
+def test_carried_if_the_units_do_not_fit():
+    """sin(x) for x in metres: there is an x, but no sin(x)"""
+    out = interpret("from autodidax.core.primitives import sin\ndef f(x): return sin(x)\nx = 1", "units")
+    assert out["poor"] and out["carried"]["columns"] == ["", "x", ""] and [r[1] for r in out["carried"]["rows"]] == ["1", "1", "m"]
 
 # --- mistakes in the program
 
@@ -255,3 +368,44 @@ def test_build(tmp_path):
     assert [e["title"] for e in json.loads(data)] == list(EXAMPLES)
     names = zipfile.ZipFile(out / "autodidax.zip").namelist()
     assert "autodidax/tools/vjp.py" in names and not any("tests" in n for n in names)
+
+# --- dice and secrets
+
+def test_dice():
+    code = "from autodidax.core.primitives import greater\nfrom autodidax.tools.dice import die\n"
+    two = interpret(code + "def f(x, y): return x + y\nx, y = die(6), die(6)", "dice")
+    assert two["answer"] == "On average 7, and most often 7" and two["table"]["rows"][0] == ["2", "1/36", "2.78%"]
+    assert two["plots"][0]["xs"] == list(range(2, 13)) and two["plots"][0]["bars"]
+    np.testing.assert_allclose(sum(two["plots"][0]["lines"][0]["ys"]), 1.)
+    same = interpret(code + "def f(x): return x + x\nx = die(6)", "dice")
+    assert same["plots"][0]["xs"] == [2, 4, 6, 8, 10, 12]
+    assert interpret(code + "def f(x): return greater(x, 4.)\nx = die(6)", "dice")["answer"] == "True, with probability 33.3%"
+    assert "Nothing is random" in interpret("Polynomial", "dice")["error"]
+    several = code.replace("die\n", "roll\n") + "def f(x): return x * 2\nx = "
+    assert interpret(several + "roll(3)", "dice")["answer"] == "On average [7, 7, 7]"
+    many = interpret(several + "roll(12)", "dice")
+    assert many["answer"] == "an array of shape 12, with a distribution for each number" and many["pictures"][0]["values"] == [7.] * 12
+    # the other interpreters get one roll
+    assert interpret("Dice", "value")["answer"] in map(str, range(3, 19))
+    rows = interpret("Dice", "dice")["steps"]["rows"]
+    assert rows[0][1:] == ["4 to 24", "21", "14"]
+
+def test_dice_carry_a_recipe():
+    fields, tracer = carried("Dice", "dice")
+    assert tracer == "DiceTracer"
+    assert fields[".val.inputs"][0] == "none, it is a die" and fields["the answer"][0].startswith("{1: 1/6, 2: 1/6")
+
+def test_secret():
+    out = interpret("Salaries", "secret")
+    assert float(out["answer"]) == pytest.approx(120 - 443 / 8, abs=1e-3) and "No computer has seen salaries" in out["note"]
+    assert [r[0] for r in out["table"]["rows"]] == ["x − a", "y − b", "x + r", "the answer"]
+    assert [p["name"] for p in out["pictures"]] == ["salaries", *(f"what computer {i} has" for i in (1, 2, 3))]
+    assert len(interpret("Salaries", "secret", computers=5)["pictures"]) == 6
+    assert "sin of a secret" in interpret("Neural network", "secret")["error"]
+
+def test_secret_pieces_add_up():
+    out = playground.interpret("def f(x): return x * 2 + 1\nx = 1.5", "secret", OPTIONS)
+    pieces = {row[0]: row[1:3] for row in out["carried"]["rows"]}
+    total = sum(int(pieces[f".pieces[{i}]"][0]) for i in range(3)) % 2 ** 64
+    assert out["carried"]["tracer"] == "SecretTracer" and total == 1.5 * 2 ** 16
+    assert [row[2] for row in out["steps"]["rows"]] == ["3", "4"]

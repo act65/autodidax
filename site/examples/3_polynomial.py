@@ -1,4 +1,4 @@
-# Polynomial | same degree semiring value gradient taylor rounding uncertainty ito cost program chebyshev exact precision affine
+# Polynomial | same degree semiring value gradient taylor rounding uncertainty ito cost program chebyshev exact precision affine secret
 def f(x):
     return x**3 + x**2 + 3 * x + 6
 

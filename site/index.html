@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>autodidax: one program, many meanings</title>
+<title>autodidax: one program, many interpretations</title>
 <meta name="description" content="Write a function in Python, and choose an interpreter: gradients, Taylor series, low rank matrices, shortest paths. Runs in your browser.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='3.5' cy='8' r='2.5' fill='%23257de0'/><circle cx='12.5' cy='3.5' r='2.5' fill='%23257de0'/><circle cx='12.5' cy='12.5' r='2.5' fill='%23257de0'/><path d='M3.5 8 12.5 3.5M3.5 8l9 4.5' stroke='%23257de0' stroke-width='1.5'/></svg>">
 </head>
 <body>
 <header>
-  <h1>One program, many meanings</h1>
-  <p class="lead">JAX can give a program another meaning, such as its derivative. autodidax is a small JAX in numpy, with some more unusual ones. Write a function, and choose how to interpret it. The numbers that go in are then replaced by something that carries more information, and + and × know what to do with that. The function does not notice.</p>
+  <h1>One program, many interpretations</h1>
+  <p class="lead">JAX can interpret a program in another way, for example to get its derivative. autodidax is a small JAX in numpy, with some more unusual interpreters. Write a function, and choose how to interpret it. The numbers that go in are then replaced by something that carries more information, and + and × know what to do with that. The function does not notice.</p>
 </header>
 
 <main>
@@ -21,13 +21,12 @@
     <label class="example">Example <select id="example"><!-- examples --></select></label>
     <button id="reset" type="button" hidden>Undo changes</button>
   </div>
-  <p id="switched" class="hint" aria-live="polite"></p>
-  <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code that defines f and its inputs"></textarea>
+  <div id="editor"><textarea id="code" rows="1" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Python code that defines f and its inputs"></textarea></div>
   <p class="hint">Edit anything. <code>f</code> is the function, and the variables with the names of its parameters are the inputs. Use functions such as <code>sin</code> from <code>autodidax.core.primitives</code> inside of <code>f</code>, and not those of numpy.</p>
 </section>
 
 <section id="meaning" aria-labelledby="meaning-title">
-  <h2 id="meaning-title">What does it mean?</h2>
+  <h2 id="meaning-title">How to interpret it?</h2>
   <fieldset id="interpreters">
     <legend class="visually-hidden">Interpreter</legend>
     <div class="group" role="group" aria-labelledby="group-0">
@@ -36,9 +35,11 @@
         <label><input type="radio" name="interpreter" value="value"><span>Value</span></label>
         <label><input type="radio" name="interpreter" value="gradient"><span>Gradient</span></label>
         <label><input type="radio" name="interpreter" value="taylor"><span>Taylor series</span></label>
-        <label><input type="radio" name="interpreter" value="chebyshev"><span>Whole function</span></label>
+        <label><input type="radio" name="interpreter" value="chebyshev"><span>Chebyshev series</span></label>
         <label><input type="radio" name="interpreter" value="semiring"><span>Another + and ×</span></label>
         <label><input type="radio" name="interpreter" value="ito"><span>Random walk</span></label>
+        <label><input type="radio" name="interpreter" value="dice"><span>Dice</span></label>
+        <label><input type="radio" name="interpreter" value="secret"><span>Secret sharing</span></label>
       </div>
     </div>
     <div class="group" role="group" aria-labelledby="group-1">
@@ -71,6 +72,7 @@
       </div>
     </div>
   </fieldset>
+  <p id="unsuited" class="hint" aria-live="polite"></p>
   <div id="options">
     <label data-for="taylor">Order <output></output><input id="order" type="range" min="0" max="16" step="1" value="4"></label>
     <label data-for="lowrank">Rank <output></output><input id="rank" type="range" min="1" max="16" step="1" value="3"></label>
@@ -86,6 +88,7 @@
       </select>
     </label>
     <label data-for="semiring" data-algebra="SOFTMIN">Temperature <output></output><input id="temperature" type="range" min="-1.3" max="1.3" step="0.02" value="0"></label>
+    <label data-for="secret">Computers <output></output><input id="computers" type="range" min="2" max="6" step="1" value="3"></label>
     <label data-for="chebyshev">From x minus this, to x plus this <output></output><input id="reach" type="range" min="0.5" max="10" step="0.5" value="3"></label>
     <label data-for="exact">Digits after the point <output></output><input id="digits" type="range" min="10" max="500" step="10" value="50"></label>
     <label data-for="precision">Format
@@ -120,6 +123,32 @@
     <details id="printed" hidden><summary>Printed by the program</summary><pre></pre></details>
   </div>
 
+  <div id="carries">
+    <h3>What does a number turn into?</h3>
+    <p class="lift" data-for="value" hidden>a number → <b>a number</b></p>
+    <p class="lift" data-for="gradient" hidden>a number → <b>a number, and how it reacts to a small change</b></p>
+    <p class="lift" data-for="taylor" hidden>a number → <b>the start of its Taylor series</b></p>
+    <p class="lift" data-for="chebyshev" hidden>a number → <b>a whole function, as a sum of waves</b></p>
+    <p class="lift" data-for="semiring" hidden>a number → <b>an element of another algebra</b></p>
+    <p class="lift" data-for="ito" hidden>a number → <b>a number that moves: its value, its drift and its shaking</b></p>
+    <p class="lift" data-for="dice" hidden>a number → <b>all the values that it can have, and how likely they are</b></p>
+    <p class="lift" data-for="secret" hidden>a number → <b>random pieces that add up to it, one for each computer</b></p>
+    <p class="lift" data-for="exact" hidden>a number → <b>a fraction, or a recipe for all of its digits</b></p>
+    <p class="lift" data-for="rounding" hidden>a number → <b>a number, and an interval that contains the exact one</b></p>
+    <p class="lift" data-for="precision" hidden>a number → <b>the closest one that fits in a few bits</b></p>
+    <p class="lift" data-for="affine" hidden>a number → <b>a middle, plus errors that each have a name</b></p>
+    <p class="lift" data-for="uncertainty" hidden>a number → <b>a number, and its slope for each input</b></p>
+    <p class="lift" data-for="lowrank" hidden>a matrix → <b>a few columns and rows, and a bound on the error</b></p>
+    <p class="lift" data-for="degree" hidden>a number → <b>its degree</b>, and the number itself is gone</p>
+    <p class="lift" data-for="convexity" hidden>a number → <b>six facts about its shape and sign</b>, and the number itself is gone</p>
+    <p class="lift" data-for="symmetry" hidden>a number → <b>how it reacts if the input is changed</b>, and the number itself is gone</p>
+    <p class="lift" data-for="same" hidden>a number → <b>a whole number, modulo a prime</b></p>
+    <p class="lift" data-for="units" hidden>a number → <b>a number with a unit</b></p>
+    <p class="lift" data-for="program" hidden>a number → <b>a name with a type and a shape</b>, and the number itself is gone</p>
+    <p class="lift" data-for="cost" hidden>a number → <b>a shape</b>, and the number itself is gone</p>
+    <p class="lift" data-for="incremental" hidden>a number → <b>a number that is remembered, and whether it changed</b></p>
+    <div id="carries-table"></div>
+  </div>
   <div id="explanations">
     <h3>How it works</h3>
     <article data-for="value" hidden>
@@ -151,6 +180,17 @@
       <p>Each number becomes something that moves in time, with a drift (its average direction) and a diffusion (how much it shakes). The input only shakes: its drift is 0, and its diffusion is 1.</p>
       <p>In ordinary calculus you can ignore the square of a small step. Here you can’t. In a short time dt, a random walk moves by about √dt, and the square of that is dt again. So every product and every curve adds some drift. This is Itô’s lemma, which is used for stock prices and for particles in a fluid.</p>
       <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>add the drifts, and add the diffusions</td></tr><tr><td><code>x * y</code></td><td>drift: x × drift(y) + y × drift(x) + diffusion(x) × diffusion(y)</td></tr><tr><td><code>sin(x)</code></td><td>drift: cos(x) × drift(x) − ½ sin(x) × diffusion(x)²</td></tr></tbody></table>
+    </article>
+    <article data-for="dice" hidden>
+      <p>Here a number is not known yet: it is the roll of a die. This finds every value that the output can have, with its exact probability. It does not roll any dice to get there.</p>
+      <p>There is a trap. If x is a die, then <code>x + x</code> is always even. The sum of two different dice is not, though each of them looks just like x. So a number remembers which dice it is made of, and nothing is computed until the end. Then this keeps a table of all combinations of the numbers that are still needed, and drops the others as soon as possible. For the sum of 100 dice, only the total so far matters. So that is easy, though there are 6¹⁰⁰ ways to roll them.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens at the end</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>for each combination of x and y: add the values, and multiply the probabilities</td></tr><tr><td><code>x * y</code></td><td>the same, but multiply the values</td></tr><tr><td><code>sin(x)</code></td><td>take the sine of each value. The probabilities stay the same</td></tr></tbody></table>
+    </article>
+    <article data-for="secret" hidden>
+      <p>Three computers work together on a number that none of them knows. It is cut into three random pieces that add up to it, and each computer gets one. One or two of the pieces tell you nothing, because without the last one they could belong to any number. (Everything is a whole number modulo 2⁶⁴, so the sum starts again at 0 if it gets too large.)</p>
+      <p>To add two secrets, each computer adds its own pieces. A product is harder. Before the program starts, a helper hands out pieces of two random numbers a and b, and of a × b. Then the computers tell each other x − a and y − b. These look random too, but they are enough to find pieces of x × y. To compare two numbers, they do a subtraction in binary, with secret bits.</p>
+      <p>The program itself is not a secret, and the computers have to follow the rules. Here they all live in your browser, so this shows how it works, but it does not protect anything. Try <code>grad(f)</code>: that is how you could train on data that nobody can see.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>each computer adds its own pieces. No messages</td></tr><tr><td><code>x * y</code></td><td>publish x − a and y − b. Then x y = a b + (x − a) b + a (y − b) + (x − a)(y − b)</td></tr><tr><td><code>x &gt; y</code></td><td>publish x − y + r, where the bits of the random number r are shared too. Then find the sign, bit by bit</td></tr><tr><td><code>sin(x)</code></td><td>not possible, because it is not made of + and ×</td></tr></tbody></table>
     </article>
     <article data-for="exact" hidden>
       <p>A number is not a list of digits here, but the recipe that made it. If you ask for digits, it runs the recipe with intervals. Is the interval at the end too wide? Then it starts again, with twice as many bits. So there are still rounding errors, but you never see them.</p>
@@ -220,7 +260,8 @@
     <article data-for="incremental" hidden>
       <p>This works like a spreadsheet. It remembers the result of every operation. When the input changes, it follows the change through the program, and only computes the numbers that depend on it.</p>
       <p>It also stops early. If the new result is the same as the old one, then nothing after that needs to change. That happens for example after a <code>minimum</code>, if another number is still the smallest.</p>
-      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>only add where x or y changed</td></tr><tr><td><code>A @ B</code></td><td>only the rows where A changed, and the columns where B changed</td></tr><tr><td><code>minimum(x, y)</code></td><td>compute it, and stop if the smallest is the same</td></tr></tbody></table>
+      <p>A neural network looks hopeless: each result of <code>W @ x</code> depends on every number of <code>x</code>. But if one of those changes, then only one term of each sum does. So this remembers the terms, the sums of two terms, the sums of two of those, and so on. For a sum of 64 terms that is 6 additions, and not 63. Chess programs use a similar trick, to run a network for millions of positions per second.</p>
+      <table class="rules"><thead><tr><th>Operation</th><th>What happens</th></tr></thead><tbody><tr><td><code>x + y</code></td><td>only add where x or y changed</td></tr><tr><td><code>A @ B</code></td><td>only the terms where A or B changed, and the partial sums that those are in</td></tr><tr><td><code>minimum(x, y)</code></td><td>compute it, and stop if the smallest is the same</td></tr></tbody></table>
     </article>
   </div>
   <div id="steps" hidden>

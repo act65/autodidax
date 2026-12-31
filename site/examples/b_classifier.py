@@ -1,4 +1,4 @@
-# Loss of a classifier | convexity value gradient taylor chebyshev exact precision affine uncertainty ito cost program
+# Loss of a classifier | convexity value gradient taylor chebyshev exact precision affine uncertainty ito cost program rounding
 import numpy as np
 from autodidax.core.primitives import exp, log, reduce_sum
 

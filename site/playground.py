@@ -7,6 +7,7 @@ A program defines a function f, and a variable for each parameter of f, with the
 import contextlib
 import inspect
 import io
+import re
 import traceback
 
 import numpy as np
@@ -18,6 +19,7 @@ from autodidax.interpreters.ito import ito_diff
 from autodidax.tools.affine import affine
 from autodidax.tools.analysis import convexity, degree, flops_by_primitive, symmetry
 from autodidax.tools.chebyshev import Unresolved, chebyshev
+from autodidax.tools.dice import Distribution, distribution
 from autodidax.tools.error import err
 from autodidax.tools.exact import Undecided, exact
 from autodidax.tools.incremental import incremental
@@ -25,6 +27,7 @@ from autodidax.tools.jaxprog import make_jaxpr
 from autodidax.tools.lowrank import lowrank
 from autodidax.tools.precision import (
     BFLOAT16, FLOAT8, FLOAT8_E4M3, FLOAT16, FLOAT32, blame, low_precision)
+from autodidax.tools.secret import secret
 from autodidax.tools.semiring import (
     BOOLEAN, INTEGERS_MOD, MAX_TIMES, MIN_PLUS, POLYNOMIALS, REAL, SOFTMIN, same_polynomial, semiring, variables)
 from autodidax.tools.taylor import taylor
@@ -38,6 +41,16 @@ from autodidax.utils.tree import tree_flatten
 class Unsuitable(Exception):
     """This interpreter has nothing to say about this program, and here is why."""
 
+def has_dice(x): return isinstance(x, Distribution) or np.asarray(x).dtype == object
+
+def roll_once(x):
+    """for the interpreters that need a number"""
+    if not has_dice(x): return x
+    rng, x = np.random.default_rng(0), np.array(x, object)
+    for i in np.ndindex(x.shape):
+        if isinstance(x[i], Distribution): x[i] = rng.choice(list(x[i].weights), p=[float(p) for p in x[i].probabilities.values()])
+    return x.astype(float)
+
 class Program:
     def __init__(self, code, of_gradient=False):
         self.scope = {"__name__": "__main__"}
@@ -49,7 +62,9 @@ class Program:
         if missing or not self.names:
             raise Unsuitable(f"f needs example inputs. Define {', '.join(missing) or 'a parameter'}, for example {(missing or ['x'])[0]} = 1.0")
         # numbers are floats, so that x = 1 can be differentiated
-        self.args = tuple(self.number(self.scope[name]) for name in self.names)
+        self.random = tuple(self.scope[name] for name in self.names)
+        self.is_random = any(map(has_dice, self.random))
+        self.args = tuple(self.number(roll_once(x)) for x in self.random)
         self.f, self.label = f, "f"
         if of_gradient:
             if self.evaluate().shape != ():
@@ -122,6 +137,8 @@ def plot(P, xs, *lines, y=None, **kwargs):
 
 # --- step by step
 
+SYMBOLS = {"add": "+", "mul": "*", "div": "/", "matmul": "@", "pow": "**", "greater": ">", "less": "<"}
+
 class Steps:
     """
     What an interpreter carries through the program. No interpreter needs to know about this:
@@ -160,10 +177,12 @@ class Steps:
         return number(x.val) if np.shape(x.val) == () else "(constant)"
 
     def write(self, eqn):
-        symbols = {"add": "+", "mul": "*", "div": "/", "matmul": "@", "pow": "**", "greater": ">", "less": "<"}
         name, inputs = eqn.primitive.name, list(map(self.name, eqn.inputs))
-        if name in symbols: return f" {symbols[name]} ".join(inputs)
+        if name in SYMBOLS: return f" {SYMBOLS[name]} ".join(inputs)
         return f"-{inputs[0]}" if name == "neg" else f"{name}({', '.join(inputs)})"
+
+    @property
+    def which(self): return "Of each matrix, this is the entry from start to end." if self.P.is_graph else "Of each array, this is the first number."
 
     def one(self, x):
         """One number to show, for an array"""
@@ -175,7 +194,7 @@ class Steps:
         rows = [[label, *(s if isinstance(s, tuple) else (s,))] for label, s in zip(self.labels, shown)]
         if len(rows) > 24: rows = [*rows[:12], ["…"] + ["…"] * (len(rows[0]) - 1), *rows[-11:]]
         arrays = any(eqn.out_binders[0].aval.shape for eqn in self.eqns)
-        caption = "" if not arrays else "Of each matrix, this is the entry from start to end." if self.P.is_graph else "Of each array, this is the first number."
+        caption = self.which if arrays else ""
         columns = ["Operation", *(column if isinstance(column, tuple) else (column,))]
         return {"columns": columns, "rows": rows, "caption": caption} if rows else None
 
@@ -233,9 +252,9 @@ def step_units(P, S, o):
             break
     return S.table("Unit", shown)
 
-def step_cost(P, S, o):
-    counts = [sum(count_flops(Jaxpr([], [eqn], [])).values()) for eqn in S.eqns]
-    return {**S.table("Operations", [f"{c:,}" for c in counts]), "caption": ""}
+def operations(eqn): return sum(count_flops(Jaxpr([], [eqn], [])).values())
+
+def step_cost(P, S, o): return {**S.table("Operations", [f"{operations(eqn):,}" for eqn in S.eqns]), "caption": ""}
 
 def step_degree(P, S, o): return {**S.table("Degree", list(map(str, degree(S.f)(*P.args)))), "caption": ""}
 
@@ -279,22 +298,291 @@ def step_symmetry(P, S, o): return {**S.table(f"If {P.names[0]} changes", list(m
 
 def step_incremental(P, S, o):
     run, _ = change_and_rerun(P, o)
-    changed = {id(eqn): c for eqn, c in zip(S.jaxpr.eqns, run.changed)}
-    return {**S.table("Results that changed", [f"{changed[id(eqn)].sum():,} of {changed[id(eqn)].size:,}" for eqn in S.eqns]), "caption": ""}
+    done = {id(eqn): (c, w) for eqn, c, w in zip(S.jaxpr.eqns, run.changed, run.work)}
+    def show(eqn):
+        changed, work = done[id(eqn)]
+        return f"{changed.sum():,} of {changed.size:,}", f"{work:,} of {operations(eqn):,}"
+    return {**S.table(("Results that changed", "Operations"), list(map(show, S.eqns))), "caption": ""}
 
 def step_chebyshev(P, S, o): return S.table("Degree", [str(s.degree) for s in chebyshev(S.f, around(P, o))])
 
+def step_dice(P, S, o):
+    def show(y):
+        d, values = S.one(y), list(S.one(y).weights)
+        return f"{number(values[0])} to {number(values[-1])}" if len(values) > 1 else number(values[0]), f"{len(values):,}", number(d.mean())
+    return S.table(("Values", "How many", "Average"), list(map(show, distribution(S.f)(*P.random))))
+
+def inside(P, f, o):
+    """the tracers that f returns, which `secret` would not show to anyone"""
+    seen = []
+    def g(*args):
+        seen[:] = f(*args)
+        return seen
+    secret(g, int(o["computers"]))(*P.args)
+    return seen
+
+def step_secret(P, S, o):
+    def show(t):
+        if t.pieces is None: return "everyone knows it", describe(S.one(t.public))
+        together = S.one(np.sum(t.pieces, 0, np.uint64)).astype(np.int64)
+        return str(S.one(t.pieces[0])), str(bool(together)) if t.bool else number(together / 2 ** 16)
+    return S.table(("What computer 1 has", "All pieces together"), list(map(show, inside(P, S.f, o))))
+
 STEPS = {"value": step_value, "gradient": step_gradient, "taylor": step_taylor, "lowrank": step_lowrank, "semiring": step_semiring,
-         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "units": step_units, "cost": step_cost, "degree": step_degree,
+         "rounding": step_rounding, "uncertainty": step_uncertainty, "ito": step_ito, "dice": step_dice, "secret": step_secret, "units": step_units, "cost": step_cost, "degree": step_degree,
          "affine": step_affine, "precision": step_precision, "exact": step_exact, "convexity": step_convexity,
          "symmetry": step_symmetry, "incremental": step_incremental, "chebyshev": step_chebyshev}
+
+# --- what a number turns into
+
+class Carried:
+    """
+    What an interpreter passes to f instead of a number. These are the real objects: `spy` is
+    given to the interpreter instead of f, and keeps what comes in, and what the first operation
+    on that returns.
+    """
+    def __init__(self, P, S):
+        self.P, self.S = P, S
+        uses = lambda eqn: any(self.S.name(x) == P.names[0] for x in eqn.inputs)
+        self.first = next((i for i, eqn in enumerate(S.eqns) if uses(eqn)), None)
+        self.seen = []
+        self.one, self.which = S.one, S.which  # which number of an array to show
+        self.extra = None                      # (name, value) of something else that is interesting
+
+    @property
+    def eqn(self): return self.S.eqns[self.first]
+    @property
+    def columns(self): return [self.P.names[0], *([] if self.first is None else [self.S.labels[self.first]])]
+
+    def pair(self, *args):
+        """the input, and the result of the first operation on it"""
+        return [args[0], *([] if self.first is None else [self.S.until(self.first + 1)(*args)[-1]])]
+
+    def spy(self, *args):
+        self.seen = [args[0]]  # in case the operation fails, e.g. because the units don't fit
+        self.seen = self.pair(*args)
+        return self.seen
+
+    def usual(self): return [describe(self.one(x)) for x in self.pair(*self.P.args)]
+
+def some(xs, n=5):
+    """the first ones of a list"""
+    xs = list(xs)
+    return "[" + ", ".join(xs[:n]) + (f", … {len(xs) - n} more" if len(xs) > n else "") + "]"
+
+def size_of(x): return f"{' × '.join(map(str, np.shape(x)))} numbers"
+
+def recorded(C, tracer):
+    """what is written down about the tangent of a number, as an expression in dx"""
+    builder, scope = tracer._trace.builder, C.P.scope
+    made = {out: eqn for eqn in builder.eqns for out in eqn.out_binders}
+    dx = builder.getvar(C.seen[0].tangent)
+    def write(v):
+        if v is dx: return f"d{C.P.names[0]}"
+        if v in made:
+            eqn, inputs = made[v], list(map(write, made[v].inputs))
+            name = eqn.primitive.name
+            if name in ("broadcast", "neg"): return inputs[0] if name == "broadcast" else f"-{inputs[0]}"
+            return f" {SYMBOLS[name]} ".join(f"({i})" if " " in i and i[0] != "(" else i for i in inputs) if name in SYMBOLS else f"{name}({', '.join(inputs)})"
+        value = v.val if isinstance(v, Lit) else builder.constvals.get(v)
+        if value is None: return "another input"
+        return number(value) if np.shape(value) == () else next((n for n, x in scope.items() if x is value), f"({size_of(value)})")
+    return write(builder.getvar(tracer))
+
+ORDINALS = ["the value", "the slope", "the curvature, divided by 2", "the third derivative, divided by 6"]
+
+def carry_value(C, o):
+    C.seen = C.pair(*C.P.args)
+    return [("", "a numpy number, and nothing else", [describe(C.one(x)) for x in C.seen])]
+
+def carry_gradient(C, o):
+    vjp(C.spy, *C.P.args)
+    # only while it runs, a tangent knows where it is written down. But the lists are still there
+    return [(".primal", "the value", [describe(C.one(t.primal)) for t in C.seen]),
+            (".tangent", f"how it changes if {C.P.names[0]} changes by d{C.P.names[0]}. This is not a number, but a program: the one to walk back through", [recorded(C, t.tangent) if hasattr(t.tangent, "_trace") else "0" for t in C.seen])]
+
+def carry_taylor(C, o):
+    order = int(o["order"])
+    taylor(C.spy, order)(C.P.args[0])
+    out = [(f".coeffs[{k}]", ORDINALS[k] if k < 4 else f"derivative number {k}, divided by {k}!", [describe(C.one(t.coeffs[k])) for t in C.seen])
+           for k in range(min(order, 5) + 1)]
+    return out + ([("…", f"and so on, up to order {order}", ["…"] * len(C.seen))] if order > 5 else [])
+
+def carry_chebyshev(C, o):
+    chebyshev(C.spy, around(C.P, o))
+    return [(".coeffs", "how much there is of each wave: the constant, the straight line, and then ever faster ones", [some(number(C.one(c)) for c in t.coeffs) for t in C.seen]),
+            ("domain", "the same for all numbers in the program", [f"{number(a)} to {number(b)}" for a, b in [around(C.P, o)] * len(C.seen)])]
+
+def carry_semiring(C, o):
+    make, _ = ALGEBRAS[o["algebra"]]
+    elements = [arrows(C.P, o["algebra"])[0]] if C.P.is_graph else name_inputs(C.P) if o["algebra"] == "POLYNOMIALS" else C.P.args
+    R = make(o)
+    semiring(C.spy, R)(*elements)
+    if C.P.is_graph and len(C.seen) > 1 and np.shape(C.seen[1].val) == np.shape(C.P.args[0]):
+        # the first place that this operation can get to
+        there = [j for j, y in enumerate(C.seen[1].val[0]) if j and y != np.asarray(R.zero)[()]]
+        if there:
+            C.one, name = lambda x: np.asarray(x)[0, there[0]], "the end" if there[0] == len(C.P.args[0]) - 1 else f"place {there[0]}"
+            C.which = f"Of each matrix, this is the entry from the start to {name}."
+    text = {"POLYNOMIALS": "a polynomial", "BOOLEAN": "true or false"}.get(o["algebra"], "the value, in this algebra")
+    return [(".val", text, [describe(C.one(t.val)) for t in C.seen]), ("._trace.semiring", "what + and × mean", [R.name] * len(C.seen))]
+
+def carry_ito(C, o):
+    # it is made for a function with one result, so return the last one
+    ito_diff(lambda x: C.spy(x)[-1], (C.P.args[0],), (0., 1.))
+    parts = [("val", "the value"), ("drift", "its average direction, per unit of time"), ("diffusion", "how much it shakes")]
+    return [(f".process.{name}", text, [describe(C.one(getattr(t.process, name))) for t in C.seen]) for name, text in parts]
+
+def carry_exact(C, o):
+    # something like a sine is more interesting than a fraction
+    C.first = next((i for i, eqn in enumerate(C.S.eqns) if eqn.primitive.name in ("sin", "cos", "exp", "log")), C.first)
+    exact(C.spy)(*C.P.args)
+    xs = [C.one(t.val) for t in C.seen]
+    fraction = lambda x: "none" if x.fraction is None else str(x.fraction) if len(str(x.fraction)) < 40 else "a long fraction"
+    return [(".val.fraction", "if it is one", [fraction(x) for x in xs]),
+            (".val.rule", "if not: how to compute an interval with the number in it, for any number of digits", ["none" if x.rule is None else f"a function of {len(x.inputs)} number{'s' if len(x.inputs) != 1 else ''}" for x in xs])]
+
+def carry_rounding(C, o):
+    err(C.spy)(*C.P.args)
+    full = lambda x: repr(float(C.one(x)))
+    return [(".primal", "the value", [full(t.primal) for t in C.seen]),
+            (".bounds[0]", "the exact number is not below this", [full(t.bounds[0]) for t in C.seen]),
+            (".bounds[1]", "and not above this", [full(t.bounds[1]) for t in C.seen])]
+
+def carry_precision(C, o):
+    low_precision(C.spy, FORMATS[o["format"]])(*C.P.args)
+    return [(".val", f"the closest number that exists in {FORMATS[o['format']].name.split(' ')[0]}", [repr(float(C.one(t.val))) for t in C.seen])]
+
+def carry_affine(C, o):
+    affine(C.spy, float(o["radius"]))(*C.P.args)
+    def form(t):
+        coeffs = [float(C.one(c)) for c in t.form.coeffs]
+        terms = [f"{'+' if c > 0 else '−'} {number(abs(c))}·e{i + 1}" for i, c in enumerate(coeffs) if c]
+        return " ".join([number(C.one(t.form.center)), *terms[:4], *(["+ …"] if len(terms) > 4 else [])])
+    return [(".primal", "the value", [describe(C.one(t.primal)) for t in C.seen]),
+            (".form", "a middle, and errors with a name. Each e is an unknown number between −1 and 1", [form(t) if t.form is not None else "none" for t in C.seen]),
+            (".form.rest", "errors without a name", [f"{float(C.one(t.form.rest)):.2g}" if t.form is not None else "none" for t in C.seen]),
+            (".bounds", "the exact number is in here", [interval(C.one(t.bounds[0]), C.one(t.bounds[1])) for t in C.seen])]
+
+def carry_uncertainty(C, o):
+    args = C.P.args
+    var(lambda xs: C.spy(*xs))(args, tuple(np.full(np.shape(x), float(o["noise"]) ** 2) for x in args))
+    n = sum(np.size(x) for x in args)
+    slopes = lambda t: some([number(C.one(j)) for j in t.jac])
+    return [(".mean", "the value", [describe(C.one(t.mean)) for t in C.seen]),
+            (".jac", "its slope" if n == 1 else f"its slope for each of the {n} numbers that go in", [slopes(t) for t in C.seen])]
+
+def carry_lowrank(C, o):
+    C.one = lambda x: x
+    lowrank(C.spy, int(o["rank"]))(*C.P.args)
+    approx = [t.approx for t in C.seen]
+    if all(a.factors is None for a in approx):
+        # the input is not a matrix. Then show what happens to one that is a constant
+        name, matrix = next(((n, x) for n, x in C.P.scope.items() if isinstance(x, np.ndarray) and x.ndim == 2 and any(x is c for c in C.S.consts)), (None, None))
+        if name is not None:
+            approx.append(lowrank(lambda x: x, int(o["rank"]))(matrix))
+            C.extra = name, matrix
+    dense = lambda a: "none" if a.factors is not None else describe(a.value)
+    part = lambda k: [size_of(a.factors[k]) if a.factors is not None else "none" for a in approx]
+    return [(".approx.value", "if it is not a matrix, then it stays what it was", [dense(a) for a in approx]),
+            (".approx.factors.u", "if it is a matrix: a few columns", part(0)),
+            (".approx.factors.s", "how large each of them is", part(1)),
+            (".approx.factors.v", "and a row for each column", part(2)),
+            (".approx.error", "how far off this can be", [f"{a.error:.2g}" for a in approx])]
+
+def carry_degree(C, o):
+    ds = degree(C.pair)(*C.P.args)
+    show = lambda x: "∞" if x == np.inf else str(x)
+    return [(".hi", "the highest power that it can have", [show(d.hi) for d in ds]), (".lo", "and the lowest one", [show(d.lo) for d in ds])]
+
+def carry_convexity(C, o):
+    cs = convexity(C.pair, domain_of(C.P, o))(*C.P.args)
+    texts = {"convex": "is it a bowl?", "concave": "is it a hill? Both means a straight line", "nonneg": "is it always 0 or more?", "nonpos": "is it always 0 or less?",
+             "logconvex": "is its logarithm a bowl?", "logconcave": "is its logarithm a hill?"}
+    return [(f".{k}", text, ["yes" if np.all(getattr(c, k)) else "not known" for c in cs]) for k, text in texts.items()]
+
+def carry_symmetry(C, o):
+    ss = symmetry(C.pair)(*C.P.args)
+    parity = {1: "1 (even)", -1: "−1 (odd)", None: "not known", "any": "any (it is 0)"}
+    name = C.P.names[0]
+    out = [(".parity", f"what happens to its sign, if {name} becomes −{name}", [parity[s.parity] for s in ss]),
+           (".degree", f"it grows by cᵏ if {name} grows by c, and this is k", ["not known" if s.degree is None else f"{s.degree:g}" if s.degree != "any" else "any" for s in ss])]
+    if C.P.args[0].ndim: out.append((".axes", f"what each of its axes does if the rows of {name} are shuffled", ["not known" if s.axes is None else "(" + ", ".join(s.axes) + ")" for s in ss]))
+    return out
+
+def carry_same(C, o):
+    point = [np.random.default_rng(0).integers(0, PRIME, np.shape(x)) for x in C.P.args]
+    semiring(C.spy, INTEGERS_MOD(PRIME))(*point)
+    return [(".val", f"a whole number from 0 to {PRIME - 1}. That of {C.P.names[0]} is chosen at random", [str(C.one(t.val)) for t in C.seen])]
+
+def carry_units(C, o):
+    given = C.P.scope.get("units", {})
+    try: units(C.spy)(*(Quantity(x, given.get(n, m)) for n, x in zip(C.P.names, C.P.args)))
+    except UnitError: pass  # then there is only the input
+    return [(".val", "the value", [describe(C.one(t.val)) for t in C.seen]), (".unit", "its unit", [str(t.unit) for t in C.seen])]
+
+def carry_program(C, o):
+    C.one = lambda x: x
+    make_jaxpr(C.spy, *C.P.args)
+    return [(".aval", "its type and its shape. There is no value", [t.aval.str_short() for t in C.seen]),
+            ("written down", "what this added to the program", ["an input", *([C.S.write(C.eqn)] if len(C.seen) > 1 else [])])]
+
+def carry_cost(C, o):
+    C.one = lambda x: x
+    make_jaxpr(C.spy, *C.P.args)
+    return [(".shape", "its shape. There is no value", [str(t.aval.shape) if t.aval.shape else "() for one number" for t in C.seen]),
+            ("operations", "what it takes to compute it", ["0", *([f"{operations(C.eqn):,}"] if len(C.seen) > 1 else [])])]
+
+def carry_incremental(C, o):
+    C.one = lambda x: x
+    run, (x, _) = change_and_rerun(C.P, o)
+    where = [x != C.P.args[0], *([] if C.first is None else [next(c for eqn, c in zip(C.S.jaxpr.eqns, run.changed) if eqn is C.eqn)])]
+    values = C.pair(x, *C.P.args[1:])
+    tree = None if C.first is None else run.trees.get(next(mine.out_binders[0] for mine, eqn in zip(run.jaxpr.eqns, C.S.jaxpr.eqns) if eqn is C.eqn))
+    parts = [] if tree is None else [("parts of sums", "remembered too. So if one term changes, there is no need to add up all of them", ["none", f"{sum(level.size for level in tree.levels):,} numbers"])]
+    return [("result", "remembered from the last time, and updated where needed", [describe(v) for v in values]),
+            ("changed", "which of its numbers are not what they were", [f"{np.sum(w):,} of {np.size(w):,}" for w in where]), *parts]
+
+def carry_dice(C, o):
+    distribution(C.spy)(*C.P.random)
+    xs = [C.one(t.val) for t in C.seen]
+    made = lambda x: "none, it is a die" if not x.inputs else f"{len({id(y) for y in x.inputs if hasattr(y, 'inputs')})}"
+    return [(".val.inputs", "the random numbers that it is made of. So if two numbers share a die, that is not forgotten", [made(x) if hasattr(x, "inputs") else "none" for x in xs]),
+            ("the answer", "worked out at the end: each value, and its probability", [repr(d if isinstance(d, Distribution) else C.one(d)) for d in distribution(lambda *args: C.pair(*args))(*C.P.random)])]
+
+def carry_secret(C, o):
+    C.seen = inside(C.P, C.pair, o)
+    show = lambda t, i: str(C.one(t.pieces[i])) if t.pieces is not None else "everyone knows it"
+    return [(f".pieces[{i}]", f"what computer {i + 1} has" + (". Without the others, it means nothing" if i == 0 else ""), [show(t, i) for t in C.seen]) for i in range(int(o["computers"]))]
+
+CARRIES = {"value": carry_value, "gradient": carry_gradient, "taylor": carry_taylor, "chebyshev": carry_chebyshev, "semiring": carry_semiring, "ito": carry_ito, "dice": carry_dice, "secret": carry_secret,
+           "exact": carry_exact, "rounding": carry_rounding, "precision": carry_precision, "affine": carry_affine, "uncertainty": carry_uncertainty, "lowrank": carry_lowrank,
+           "degree": carry_degree, "convexity": carry_convexity, "symmetry": carry_symmetry, "same": carry_same, "units": carry_units,
+           "program": carry_program, "cost": carry_cost, "incremental": carry_incremental}
+
+def carried(P, S, interpreter, o):
+    """A table: what the number was, and then each part of what it is now"""
+    C = Carried(P, S)
+    parts = CARRIES[interpreter](C, o)
+    usual, columns = C.usual(), list(C.columns)
+    if C.extra:
+        columns.append(C.extra[0])
+        usual.append(describe(C.extra[1]))
+    n = len(parts[0][2])  # of columns. Less than expected if an operation failed
+    rows = [["before", *usual[:n], "without an interpreter"], *([field, *shown, text] for field, text, shown in parts)]
+    # shorter, because there is not much room
+    rows = [[re.sub(r"^an array of shape (.*)$", r"\1 numbers", cell) for cell in row] for row in rows]
+    arrays = any(np.shape(x) for x in C.pair(*P.args))
+    return {"columns": ["", *columns[:n], ""], "rows": rows if interpreter != "value" else rows[1:],
+            "tracer": type(C.seen[0]).__name__ if hasattr(C.seen[0] if C.seen else None, "_trace") else None,
+            "caption": C.which if arrays and interpreter not in ("lowrank", "program", "cost", "incremental") else ""}
 
 # --- interpreters: (program, options) -> a dictionary, that main.js knows how to show
 
 def value(P, o):
     y = P.evaluate()
     out = {"call": f"{P.label}({P.inputs})", "answer": describe(y), "pictures": pictures(output=y),
-           "note": "This is the usual meaning of a program."}
+           "note": "This is the usual meaning of a program.", "poor": not np.any(np.isfinite(y))}
     if P.one_number and y.shape == ():
         out["plots"] = [plot(P, P.axis(241), line(P.label, P.curve(n=241), 1), y=y)]
     return out
@@ -409,7 +697,7 @@ def cost(P, o):
 def polynomial_degree(P, o):
     d = tree_flatten(degree(P.f)(*P.args))[0]
     return {"call": f"degree({P.label})({P.inputs})", "answer": f"{P.label} is {str(d[0]).replace('polynomial of', 'a polynomial of')}",
-            "note": f"As a polynomial in {P.inputs}."}
+            "note": f"As a polynomial in {P.inputs}.", "poor": str(d[0]) == "not a polynomial"}
 
 def low_rank(P, o):
     rank, exact = int(o["rank"]), P.evaluate()
@@ -529,7 +817,9 @@ def paths(P, name, R, zero, note):
         "arrows": [{"from": i, "to": j, "label": l, "length": d, "use": u}
                    for (i, j), l, d, u in zip(edges, labels, lengths, use or [None] * len(edges))]}}
 
-def at_random_point(P, g, p=2**31 - 1):
+PRIME = 2**31 - 1
+
+def at_random_point(P, g, p=PRIME):
     if any(x.shape for x in P.args): return {}
     point = [np.int64(v) for v in np.random.default_rng(0).integers(0, p, len(P.args))]
     rows = [[n, str(v)] for n, v in zip(P.names, point)]
@@ -673,7 +963,7 @@ def only_changes(P, o):
             "answer": f"{run.operations:,} of {run.total:,} operations ({100 * share:.0f}%)",
             "note": f"That is what it takes to run it again, after {'one number' if n == 1 else f'{n} numbers'} of {P.names[0]} changed. The answer is the same as when you start over.",
             "pictures": pictures(**{f"changes in {P.names[0]}": (x != P.args[0]).astype(float), "changes in the output": changed.astype(float)}),
-            "poor": share == 1. and P.args[0].size > n}
+            "poor": share == 1.}
 
 def around(P, o):
     x, r = float(P.args[0]), float(o["reach"])
@@ -703,9 +993,52 @@ def whole_function(P, o):
                                 "lines": [line("size of the coefficient", size, 1)]})
     return result
 
+def percent(p): return f"{100 * float(p):.3g}%"
+
+def throw_dice(P, o):
+    if not P.is_random: raise Unsuitable("Nothing is random in this program. Let an input be a die, for example: from autodidax.tools.dice import die and x = die(6)")
+    try: out = distribution(P.f)(*P.random)
+    except ValueError as e: raise Unsuitable(f"This has no answer: {e}")
+    result = {"call": f"distribution({P.label})({P.inputs})", "note": "This is exact. No dice were rolled, and nothing was left out."}
+    if not isinstance(out, Distribution):
+        means = np.vectorize(lambda d: d.mean(), otypes=[float])(out)
+        if means.size <= 6: return {**result, "answer": f"On average {describe(means)}"}
+        return {**result, "answer": f"{describe(means)}, with a distribution for each number", "pictures": pictures(average=means)}
+    ps = out.probabilities
+    if set(map(type, ps)) == {bool}:
+        return {**result, "answer": f"True, with probability {percent(out(True))}", "table": {"columns": ["Answer", "Probability"], "rows": [[str(v), f"{p} = {percent(p)}"] for v, p in ps.items()]}}
+    result["answer"] = f"On average {number(out.mean())}, and most often {number(max(ps, key=ps.get))}"
+    result["note"] += f" The standard deviation is {number(out.std())}."
+    if len(ps) <= 40:
+        result["table"] = {"columns": ["Value", "Probability", ""], "rows": [[number(v), str(p) if len(str(p)) < 30 else number(p), percent(p)] for v, p in ps.items()]}
+    if len(ps) > 1: result["plots"] = [{"xs": finite(list(ps)), "xLabel": "result", "bars": True, "marker": None, "lines": [line("probability", list(ps.values()), 1)]}]
+    return result
+
+REASONS = {"x - a": ("x − a", "to multiply two secrets"), "y - b": ("y − b", "the same, for the other one"), "x + r": ("x + r", "to round, or to compare"), "the answer": ("the answer", "the only one that means something")}
+
+def shared_secrets(P, o):
+    y, n = only_finite(P), int(o["computers"])
+    run = secret(P.f, n)
+    try: out = np.asarray(run(*P.args))
+    except (TypeError, ValueError) as e: raise Unsuitable(f"The computers can’t do this: {e}")
+    error = float(np.max(np.abs(np.asarray(out, float) - np.asarray(y, float)), initial=0.))
+    hidden = [(reason, np.concatenate([np.ravel(x) for r, x in run.published if r == reason])) for reason in REASONS if any(r == reason for r, _ in run.published)]
+    rows = [[*REASONS[reason], f"{len(xs):,}", str(xs[0]) if reason != "the answer" else describe(out.ravel()[0])] for reason, xs in hidden]
+    result = {"call": f"secret({P.label}, computers={n})({P.inputs})", "answer": describe(out),
+              "note": f"No computer has seen {P.inputs}, or any number on the way. Each of them told the others {run.sent:,} number{'s' if run.sent != 1 else ''}, and all of those are random, except for the answer. "
+                      + (f"It is off by {error:.1g}, because of rounding." if error else "It is exact."),
+              "table": {"columns": ["What everyone sees", "What it is for", "Numbers", "For example"], "rows": rows},
+              "poor": error > 0.01 * max(1., float(np.max(np.abs(np.asarray(y, float)), initial=0.)))}
+    x = P.args[0]
+    if x.size > 6:
+        # the pieces have a much larger range, so give them that of x
+        scale = np.max(np.abs(x)) / 2. ** 63
+        result["pictures"] = pictures(**{P.names[0]: x}, **{f"what computer {i + 1} has": p.astype(np.int64) * scale for i, p in enumerate(run.pieces[0])})
+    return result
+
 INTERPRETERS = {
     # something else instead of numbers
-    "value": value, "gradient": gradient, "taylor": taylor_series, "chebyshev": whole_function, "semiring": other_algebra, "ito": random_walk,
+    "value": value, "gradient": gradient, "taylor": taylor_series, "chebyshev": whole_function, "semiring": other_algebra, "ito": random_walk, "dice": throw_dice, "secret": shared_secrets,
     # how wrong is the answer?
     "exact": exact_numbers, "rounding": rounding, "precision": precision, "affine": better_intervals, "uncertainty": uncertainty, "lowrank": low_rank,
     # what is true for all inputs?
@@ -721,11 +1054,16 @@ def explain(e):
     message = e.msg if isinstance(e, SyntaxError) else str(e)
     return f"{type(e).__name__}{f' on line {line}' if line else ''}: {message}"
 
-def step_by_step(P, interpreter, options):
-    if interpreter not in STEPS: return None
-    try: return STEPS[interpreter](P, Steps(P), options)
-    # Some programs run but can't be written down as a jaxpr, such as `if x > 0`. Then leave out the steps.
-    except Exception: return None
+def explained(P, interpreter, options):
+    """What the numbers turn into, and what happens to them in each step"""
+    # Some programs run but can't be written down as a jaxpr, such as `if x > 0`. Then leave these out.
+    try: S = Steps(P)
+    except Exception: return {"steps": None, "carried": None}
+    def attempt(make):
+        try: return make()
+        except Exception: return None
+    return {"steps": attempt(lambda: STEPS[interpreter](P, S, options)) if interpreter in STEPS else None,
+            "carried": attempt(lambda: carried(P, S, interpreter, options))}
 
 def interpret(code, interpreter, options, of_gradient=False):
     printed = io.StringIO()
@@ -733,7 +1071,7 @@ def interpret(code, interpreter, options, of_gradient=False):
         with contextlib.redirect_stdout(printed), np.errstate(all="ignore"):
             P = Program(code, of_gradient)
             result = INTERPRETERS[interpreter](P, options)
-            result["steps"] = step_by_step(P, interpreter, options)
+            result.update(explained(P, interpreter, options))
     except Unsuitable as e:
         result = {"error": str(e)}
     except Exception as e:
